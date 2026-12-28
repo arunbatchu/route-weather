@@ -42,7 +42,7 @@ async function open(o = {}, opts = {}) {
     if (u.pathname.startsWith('/points/')) return S.points === null ? send(null) : send({ properties: { ...point.properties, forecastHourly: `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
     if (u.host === 'api.weather.gov') return send(S.nws(+u.pathname.split('/')[3]));
     if (u.searchParams.get('request') === 'GetCapabilities') return send(S.caps);
-    return send(S.frame(u.searchParams.get('time')));
+    return send(await S.frame(u.searchParams.get('time')));
   });
   // Retry back-off runs on the fake clock; keep it moving.
   let busy = false; const pump = setInterval(() => { if (!busy) { busy = true; page.clock.runFor(200).catch(() => {}).finally(() => { busy = false; }); } }, 50);
@@ -192,6 +192,104 @@ Object.assign(cases, {
   },
 });
 
+const at = i => { const c = osrm.routes[0].geometry.coordinates[i]; return { latitude: c[1], longitude: c[0], accuracy: 12 }; };
+/** Playwright cannot set speed, so add it to every fix. */
+const moving = a => a.page.evaluate(() => {
+  const g = navigator.geolocation, add = f => p => f({ timestamp: p.timestamp, coords: { latitude: p.coords.latitude, longitude: p.coords.longitude, accuracy: p.coords.accuracy, speed: 20, heading: 180 } });
+  const one = g.getCurrentPosition.bind(g), many = g.watchPosition.bind(g);
+  g.getCurrentPosition = (f, e, o) => one(add(f), e, o); g.watchPosition = (f, e, o) => many(add(f), e, o);
+});
+Object.assign(cases, {
+  async 'a moving car is followed without a tap, and again after a reload'() {
+    const a = await open({ gps: at(900) }); await a.go(); await moving(a); await a.ctx.setGeolocation(at(905));
+    await a.page.clock.runFor(61000);
+    await a.page.locator('#next', { hasText: /Next: .*\d+% rain/ }).waitFor({ timeout: 10000 });
+    assert.equal(await a.page.locator('#stops .passed').first().isVisible(), false);
+    await a.page.reload();
+    await a.page.locator('#leave', { hasText: 'to go' }).waitFor({ timeout: 15000 });
+    await a.page.click('#follow'); await moving(a); await a.ctx.setGeolocation(at(915)); await a.page.clock.runFor(61000);
+    assert.match(await a.text('#leave'), /^now/); // Stop means stop
+    return a;
+  },
+  async 'coming back never wipes typing or opens an error'() {
+    const a = await open({ gps: at(0) });
+    await a.page.fill('#to', 'Ponce'); await a.page.click('#go');
+    await a.page.locator('#stops .pop.ok').first().waitFor({ timeout: 20000 });
+    const back = async () => { await a.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await a.page.waitForTimeout(1500); await a.page.clock.runFor(5000); };
+    await a.ctx.setGeolocation(at(1500)); await a.page.clock.setSystemTime(Date.now() + 9e9);
+    await a.page.click('#edit'); await a.page.fill('#to', 'Rincon'); await back();
+    assert.equal(await a.page.locator('#to').inputValue(), 'Rincon');
+    await a.page.click('#cancel'); a.S.osrm = null; await back();
+    assert.equal(await a.page.locator('#form').isVisible(), false);
+    assert.equal(await a.page.locator('#error').isVisible(), false);
+    return a;
+  },
+  async 'landscape phone: every stop can be reached beside the map'() {
+    const a = await open({ gps: at(900) }); await a.go();
+    await a.page.setViewportSize({ width: 863, height: 360 });
+    await a.page.click('#here-btn'); await a.page.waitForTimeout(500);
+    await a.page.evaluate(() => { document.querySelector('main').scrollTop = 0; });
+    const seen = async id => { const b = await a.page.locator(id).boundingBox(); return b && b.y >= 0 && b.y + b.height <= 361; };
+    assert.ok(await seen('#play'), 'radar controls off screen');
+    await a.page.locator('#stops li').last().scrollIntoViewIfNeeded();
+    assert.ok(await seen('#stops li:last-child'), 'last stop unreachable');
+    assert.ok(await seen('#play'), 'map scrolled away');
+    return a;
+  },
+  async 'swiping up across the radar slider scrolls, without going back in time'() {
+    const a = await open(); await a.go();
+    const b = await a.page.locator('#scrub').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+    const cdp = await a.ctx.newCDPSession(a.page), touch = (type, dy) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: y - dy }] });
+    await touch('touchStart', 0); for (let d = 10; d < 200; d += 15) await touch('touchMove', d); await touch('touchEnd');
+    assert.match(await a.page.locator('#radar-note').textContent(), /^Latest/);
+    return a;
+  },
+  async 'overlapping pins show the wettest'() {
+    const a = await open({ nws: i => i === 1 ? fc([95, 95, 95]) : fc([5, 5, 5]) }); await a.go();
+    for (let i = 0; i < 3; i++) await a.page.click('.leaflet-control-zoom-out');
+    await a.page.clock.runFor(1000);
+    const shown = await a.page.evaluate(() => [...document.querySelectorAll('.pin:not(.covered)')].map(e => e.textContent));
+    assert.ok(shown.includes('95%') && shown.length < 11, shown.join());
+    return a;
+  },
+});
+
+Object.assign(cases, {
+  async 'the newest radar image does not wait for the old ones'() {
+    let free; const held = new Promise(r => { free = r; });
+    const a = await open({ frame: t => t.includes('16:48') ? frame : held.then(() => frame) });
+    await a.page.locator('#radar-note', { hasText: 'Latest' }).waitFor({ timeout: 6000 });
+    free(); return a;
+  },
+  async 'a refresh reuses loaded radar images'() {
+    const a = await open(); await a.go();
+    const maps = () => a.seen.filter(u => u.searchParams.get('request') === 'GetMap').length;
+    a.S.caps = caps.replaceAll('2026-12-28T16:48:55.000Z', '2026-12-28T16:48:55.000Z,2026-12-28T16:50:55.000Z');
+    await a.page.waitForFunction(() => +document.querySelector('#scrub').max > 5);
+    const n = maps(); await a.page.click('#refresh');
+    await a.page.locator('#radar-time', { hasText: '12:50' }).waitFor({ timeout: 10000 });
+    await a.page.waitForTimeout(500);
+    assert.ok(maps() - n <= 2, `${maps() - n} images for one new frame`);
+    return a;
+  },
+  async 'weather card keeps a nearby forecast when signal drops'() {
+    const a = await open({ gps: at(900), nws: () => fc([60, 60, 60]) });
+    await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: '60%' }).waitFor({ timeout: 15000 });
+    a.S.points = null; await a.ctx.setGeolocation({ ...at(900), latitude: at(900).latitude - .035 });
+    await a.page.click('#follow');
+    await a.page.locator('#here-body', { hasText: 'mi from here' }).waitFor({ timeout: 20000 });
+    assert.match(await a.text('#here-body'), /60% chance/);
+    return a;
+  },
+  async 'unreadable saved data does not stop the app'() {
+    const a = await open(); await a.page.evaluate(() => { localStorage['route-rain:trip'] = '{"points":[1],"options":[],"line":[]}'; });
+    await a.page.reload();
+    await a.page.locator('#form').waitFor(); await a.go();
+    return a;
+  },
+});
+
 // From a real screenshot: at 2:46 PM the phone showed 1:44 radar, tomorrow's 10% and a 2:29 location.
 Object.assign(cases, {
   async 'radar rests on the newest image and returns to it'() {
@@ -219,7 +317,7 @@ Object.assign(cases, {
     assert.equal(await a.page.locator('#map-later').isVisible(), false);
     await a.page.click('#later'); await a.page.click('#later');
     assert.match(await a.text('#map-later'), /Rain chances for 1:15\sPM\. Back to now/);
-    await a.page.click('#to-now');
+    await a.page.click('#map-later');
     assert.match(await a.text('#leave'), /^now/);
     assert.equal((await a.page.locator('#stops .pop').allInnerTexts())[0], '60%');
     return a;
@@ -283,7 +381,7 @@ Object.assign(cases, {
     assert.equal(await a.page.locator('#trip').isVisible(), false);
     assert.equal(await a.page.locator('.pin').count(), 0);
     await a.page.click('.leaflet-control-zoom-in');
-    assert.equal(await a.page.evaluate(() => localStorage.trip), 'null');
+    assert.equal(await a.page.evaluate(() => localStorage['route-rain:trip']), 'null');
     return a;
   },
   async 'follow drive: times move with the car, off route and lost signal are said'() {

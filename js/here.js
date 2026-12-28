@@ -6,6 +6,7 @@ const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls &&
 
 const toFix = ({ coords: c, timestamp }) => ({
   lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, at: timestamp,
+  moving: c.speed > 3,
   heading: c.speed > 3 && Number.isFinite(c.heading) ? Math.round(c.heading) % 360 : null, // only trustworthy when moving
 });
 const toError = e => Object.assign(new Error(e.code === 1
@@ -57,7 +58,9 @@ export class Here {
   }
 
   async open(spot) {
+    const before = this.spot && this.entry?.forecast ? { entry: this.entry, base: this.base } : null;
     this.spot = this.base = spot;
+    this.before = before;
     this.mark(spot);
     this.entry = cachedEntry(spot);
     this.ui.card.hidden = false;
@@ -75,7 +78,10 @@ export class Here {
     if (!this.spot) return;
     this.tried = Date.now();
     const entry = await fetchEntry(base, this.entry);
-    if (this.spot && base === this.base) { this.entry = entry; await this.render(); }
+    if (this.spot && base === this.base) {
+      const far = this.before && metres([this.before.base.lon, this.before.base.lat], [base.lon, base.lat]);
+      // No signal: a forecast from a few miles back beats none, if it says so.
+      this.entry = !entry.forecast && this.before && far < 15000 ? { ...this.before.entry, error: entry.error, back: far } : entry; await this.render(); }
   }
 
   /** Called every few seconds while the page is open. */
@@ -119,6 +125,7 @@ export class Here {
       ...(doubt ? [place] : []), // a doubtful position comes before the weather for it
       el('strong', '', head),
       ...(sky ? [el('p', '', sky)] : []),
+      ...(entry.back ? [el('p', 'why', `${entry.error}. This forecast is for ${Math.max(1, Math.round(entry.back / 1609))} mi from here.`)] : []),
       ...(r.why ? [el('p', 'why', `${r.why}.`)] : []),
       el('p', radar.bad ? 'why' : '', radar.text),
       ...(next.length ? [el('p', '', `Next${oldNext}: ${next.map(h => `${hour(h)} ${h.pop === null ? '?' : `${h.pop}%`}`).join(' · ')}`)] : []),

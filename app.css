@@ -45,9 +45,10 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: env(safe-area-i
 #map-tools { position: absolute; z-index: 1; top: 10px; left: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 #map-tools button { padding: 0 14px; font-weight: 600; box-shadow: 0 1px 5px #0006; }
 #map-tools button[aria-pressed=true] { background: #1a73e8; color: #fff; border-color: #1a73e8; }
-#map-tools .later, .later { background: #ffd35c; color: #2b2100; border-color: #b98a00; font-weight: 700; }
-#to-now { width: 100%; margin-top: 6px; }
-#slider { touch-action: pan-y; }
+#map-later { width: 100%; }
+#next { font-weight: 700; }
+.later { background: #ffd35c; color: #2b2100; border-color: #b98a00; font-weight: 700; }
+#slider, #scrub { touch-action: pan-y; }
 #map-tools button:disabled { color: var(--soft); }
 .leaflet-touch .leaflet-bar a, .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; font-size: 22px; }
 #radar { position: absolute; inset: auto 0 0; height: 56px; display: flex; align-items: center; gap: 10px; padding: 4px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
@@ -72,7 +73,8 @@ input[type=range] { flex: 1; min-width: 0; height: 48px; margin: 0; accent-color
 #here .row button { flex: 1; }
 #follow-note { margin: 10px 12px 0; border-radius: 10px; }
 #reroute { width: 100%; margin-top: 12px; }
-#stops .passed { opacity: .5; }
+#stops .passed { display: none; }
+.pin.covered { visibility: hidden; }
 .pin .passed { opacity: .45; }
 #trip { padding: 4px 12px 0; }
 #places { display: grid; gap: 4px; margin-top: 16px; }
@@ -109,7 +111,19 @@ footer { padding: 16px 12px 24px; }
 .leaflet-container { font: inherit; }
 .leaflet-control-attribution { font-size: 11px; }
 
-@media (min-width: 800px) {
+/* Phone on its side: map stays put on the left, everything else scrolls on the right. */
+@media (orientation: landscape) and (max-height: 599px) {
+  main { container-type: size; display: grid; grid-template-columns: 1fr 1fr; align-content: start; }
+  main > * { grid-column: 2; min-width: 0; }
+  #map-area { grid-column: 1; grid-row: 1 / span 20; position: sticky; top: 0; height: 100cqh; min-height: 0; align-self: start; }
+  #depart { position: static; }
+  header { padding-block: calc(4px + env(safe-area-inset-top)) 4px; }
+  form { grid-template-columns: auto 1fr auto auto 1fr auto; }
+  #to, #go { grid-column: auto; }
+  #go { padding: 0 12px; }
+}
+
+@media (min-width: 800px) and (min-height: 600px) {
   main { display: grid; grid-template-columns: 1fr 400px; overflow: hidden; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; }
   main > :not(#map-area) { grid-column: 2; }
   #radar-warn { grid-row: 1; } #key { grid-row: 2; } #here { grid-row: 3; } #follow-note { grid-row: 4; } #trip { grid-row: 5; } footer { grid-row: 6; }

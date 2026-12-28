@@ -1,6 +1,7 @@
 import { CONFIG, LIMITS, MIN } from './config.js';
 import { radarTimes, chooseFrames, isBlank, merc, ago, clock } from './lib.js';
 import { get, pool } from './net.js';
+import { handleOnly } from './touch.js';
 
 /**
  * Blends the ~1 km squares into smooth shapes for display only; readings use the raw frame.
@@ -30,7 +31,7 @@ export class Radar {
     map.createPane('radar').style.zIndex = 350;
     this.outline = L.rectangle([[0, 0], [0, 0]], { color: '#5b6b7a', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
     ui.play.onclick = () => this.toggle();
-    ui.scrub.oninput = () => { this.pause(); this.show(+ui.scrub.value); this.returnSoon(); };
+    handleOnly(ui.scrub, i => { this.pause(); this.show(i); this.returnSoon(); });
   }
 
   /** Area to load: [west, south, east, north], clipped to what the layer publishes. */
@@ -55,7 +56,8 @@ export class Radar {
   async refresh() {
     if (!this.covered || !this.box) return;
     const box = this.box, run = this.run = {};
-    this.loading = true; this.label();
+    this.loading = true; this.since = Date.now(); this.label();
+    setTimeout(() => this.label(), 6000);
     try {
       const xml = await get(`${CONFIG.radar}?service=WMS&version=1.3.0&request=GetCapabilities`, { as: 'text' });
       const times = chooseFrames(radarTimes(xml, CONFIG.radarLayer));
@@ -63,22 +65,30 @@ export class Radar {
       if (run !== this.run) return;
       const have = new Map(this.frames.filter(f => f.state !== 'failed').map(f => [f.time, f]));
       const next = times.map(time => have.get(time) || { time, state: 'loading' });
-      // Newest first: that is the one people need.
-      await pool(next.filter(f => f.state === 'loading').reverse(), 3, f => this.load(f, box));
-      if (run !== this.run) { next.forEach(f => have.get(f.time) !== f && this.drop(f)); return; }
-      const wasLast = this.at < 0 || this.at === this.frames.length - 1;
-      const showing = this.frames[this.at]?.time;
-      for (const f of this.frames) if (!next.includes(f)) this.drop(f);
-      this.frames = next;
+      // The newest first and on screen by itself: it must not wait for the replay.
+      const latest = next.at(-1);
+      if (latest.state === 'loading') await this.load(latest, box);
+      if (run === this.run) { this.commit(next.filter(f => f.state !== 'loading')); this.onupdate?.(); }
+      await pool(next.filter(f => f.state === 'loading').reverse(), 3, f => run === this.run && this.load(f, box));
+      if (run !== this.run) { next.forEach(f => !this.frames.includes(f) && this.drop(f)); return; }
+      this.commit(next);
       this.failed = false;
-      this.ui.scrub.max = next.length - 1;
-      const same = next.findIndex(f => f.time === showing);
-      this.show(wasLast || same < 0 ? next.length - 1 : same);
     } catch {
       if (run === this.run) this.failed = true;
     } finally {
       if (run === this.run) { this.loading = false; this.label(); this.onupdate?.(); }
     }
+  }
+
+  /** Swap in a new list, staying on the newest frame or on the one being looked at. */
+  commit(next) {
+    const wasLast = this.at < 0 || this.at === this.frames.length - 1;
+    const showing = this.frames[this.at]?.time;
+    for (const f of this.frames) if (!next.includes(f)) this.drop(f);
+    this.frames = next;
+    this.ui.scrub.max = Math.max(0, next.length - 1);
+    const same = next.findIndex(f => f.time === showing);
+    this.show(wasLast || same < 0 ? next.length - 1 : same);
   }
 
   async load(f, [w, s, e, n]) {
@@ -91,7 +101,7 @@ export class Radar {
         width: Math.round((x2 - x1) * scale), height: Math.round((y2 - y1) * scale),
         time: f.time, // only ever a published time; anything else returns a clear image
       });
-      const blob = await get(`${CONFIG.radar}?${q}`, { as: 'blob', cache: 'default', tries: 2 });
+      const blob = await get(`${CONFIG.radar}?${q}`, { as: 'blob', cache: 'default', tries: 2, timeout: 10000 });
       if (!blob.type.startsWith('image/')) throw new Error('Not an image');
       f.blob = blob;
       const bmp = await createImageBitmap(blob);
@@ -167,6 +177,7 @@ export class Radar {
       w = 'This area is outside the Caribbean radar layer. Rain there is not shown.';
     } else if (!f) {
       time.textContent = this.loading ? 'Loading radar…' : 'No radar'; note.textContent = '';
+      if (this.loading && Date.now() - this.since > 5500) w = 'Radar is still loading. The map cannot show whether it is raining yet.';
       if (!this.loading) w = 'Radar did not load. The map cannot show whether it is raining.';
     } else {
       const t = Date.parse(f.time);

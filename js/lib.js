@@ -152,16 +152,18 @@ export function radarTimes(xml, layer) {
   return m[1].split(',').map(s => s.trim()).filter(s => !Number.isNaN(Date.parse(s))).sort();
 }
 
-/** About one frame per `step` over the last `span`, always ending on the newest. */
+/**
+ * About one frame per `step` over the last `span`, plus the newest. Picks are tied to the
+ * clock, not to the newest frame, so a refresh reuses what is already loaded.
+ */
 export function chooseFrames(times, span = 60 * MIN, step = 6 * MIN) {
-  const out = [];
-  const last = Date.parse(times.at(-1));
-  for (let i = times.length - 1; i >= 0; i--) {
-    const t = Date.parse(times[i]);
-    if (last - t > span + MIN) break;
-    if (!out.length || Date.parse(out[0]) - t >= step - 0.5 * MIN) out.unshift(times[i]);
+  if (!times.length) return [];
+  const last = Date.parse(times.at(-1)), slots = new Map();
+  for (const time of times) {
+    const t = Date.parse(time), slot = Math.floor(t / step);
+    if (last - t <= span + MIN && !slots.has(slot)) slots.set(slot, time);
   }
-  return out;
+  return [...new Set([...slots.values(), times.at(-1)])];
 }
 
 /** The server answers a missing frame with HTTP 200 and a fully clear picture. */

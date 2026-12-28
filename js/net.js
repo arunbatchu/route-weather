@@ -36,6 +36,20 @@ export async function pool(items, size, job) {
 }
 
 export const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* full or blocked: run without */ } },
+  // Named for this app: every site on the same github.io address shares this storage.
+  // Reads fall back to the unprefixed names the first versions used.
+  get(k) {
+    try { return JSON.parse(localStorage.getItem(`route-rain:${k}`) ?? localStorage.getItem(k)); } catch { return null; }
+  },
+  set(k, v) {
+    const key = `route-rain:${k}`, text = JSON.stringify(v);
+    try { localStorage.setItem(key, text); } catch {
+      // Full: give up saved forecasts first. If it still fails, forget the old value
+      // rather than bring it back later as if it were current.
+      try {
+        if (k !== 'forecasts') { localStorage.removeItem('route-rain:forecasts'); localStorage.removeItem('forecasts'); }
+        localStorage.setItem(key, text);
+      } catch { try { localStorage.setItem(key, 'null'); } catch { /* blocked: run without */ } }
+    }
+  },
 };

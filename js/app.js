@@ -3,6 +3,7 @@ import { samplePoints, vertexTimes, progress, badSnap, hasFerry, orderPlaces, ra
 import { get, pool, store } from './net.js';
 import { Radar } from './radar.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
+import { handleOnly } from './touch.js';
 import { Here, locate, watch, accuracyText } from './here.js';
 
 const $ = id => document.getElementById(id);
@@ -73,19 +74,22 @@ async function findRoute(a, b, useHeading = true) {
 
 function fail(msg) { $('error').textContent = msg || ''; $('error').hidden = !msg; }
 
-async function plan(from, to, picks = [0, 0]) {
+const isEditing = () => !$('form').hidden;
+
+/** quiet: a refresh nobody tapped for. It must never disturb the screen if it fails. */
+async function plan(from, to, picks = [0, 0], quiet = false) {
   const job = ++state.job;
-  fail(''); for (const id of ['go', 'reroute']) $(id).disabled = true;
-  $('go').textContent = from ? 'Finding route…' : 'Finding you…';
+  if (!quiet) { fail(''); for (const id of ['go', 'reroute']) $(id).disabled = true; }
+  if (!quiet) $('go').textContent = from ? 'Finding route…' : 'Finding you…';
   try {
     const a = from ? await findPlace(from) : await herePlace(), b = await findPlace(to);
     const route = await findRoute(a[picks[0]], b[picks[1]]);
-    if (job !== state.job) return;
+    if (job !== state.job || (quiet && isEditing())) return;
     const trip = { from, to, hereAt: from ? null : a[0].at, options: [a, b], picks, ...route };
     store.set('trip', trip);
     openTrip(trip);
   } catch (e) {
-    if (job !== state.job) return;
+    if (job !== state.job || quiet) return; // the old route keeps its own "starts where you were" note
     fail(e.message);
     editing(true);
     if (state.trip) drawPlaces(); // put the pickers back on the route still shown
@@ -110,7 +114,7 @@ function editing(on) {
 }
 
 function openTrip(trip) {
-  state.trip = trip;
+  state.trip = trip; state.rains = null; state.stopped = false;
   state.driveStart = null; state.passedSec = 0; state.offRoute = false;
   trip.entries = trip.points.map(p => cachedEntry(p));
   $('from').value = trip.from; $('to').value = trip.to;
@@ -168,10 +172,15 @@ async function weatherHere() {
 let screenLock = null;
 /** Keeps the screen on; the browser stops location updates when it is off. */
 async function keepAwake() {
-  try { if (state.watch) screenLock = await navigator.wakeLock?.request('screen'); } catch { /* battery saver: carry on */ }
+  try {
+    if (!state.watch || (screenLock && !screenLock.released)) return;
+    const lock = await navigator.wakeLock?.request('screen');
+    if (state.watch && (!screenLock || screenLock.released)) screenLock = lock; else lock?.release(); // stopped while asking
+  } catch { /* battery saver: carry on */ }
 }
 
 function follow(on) {
+  store.set('follow', on ? Date.now() : null);
   if (state.watch) state.watch();
   state.watch = null; state.fix = null; state.driveStart = null; state.passedSec = 0; state.offRoute = false; state.lost = '';
   screenLock?.release().catch(() => {}); screenLock = null;
@@ -192,6 +201,7 @@ function follow(on) {
 
 function onFix(fix) {
   state.fix = fix;
+  if (Date.now() - (store.get('follow') || 0) > MIN) store.set('follow', Date.now());
   const trip = state.trip;
   if (trip?.times) {
     const p = progress(trip.line, trip.times, fix.lat, fix.lon);
@@ -276,6 +286,20 @@ function drawRoute() {
   }));
 }
 
+/** Where pins would overlap, show the wettest (or unknown) one: never hide rain behind a low number. */
+function declutter(rains = state.rains) {
+  if (!rains || !pins.length || !map.hasLayer(routeLayer)) return;
+  state.rains = rains;
+  const kept = [], rank = r => r.pop ?? 101;
+  for (const i of rains.map((_, i) => i).sort((a, b) => rank(rains[b]) - rank(rains[a]) || a - b)) {
+    const p = map.latLngToContainerPoint(pins[i].getLatLng());
+    const hide = kept.some(k => Math.abs(k.x - p.x) < 42 && Math.abs(k.y - p.y) < 28);
+    if (!hide) kept.push(p);
+    pins[i].getElement()?.classList.toggle('covered', hide);
+  }
+}
+map.on('zoomend', () => declutter());
+
 function render() {
   const trip = state.trip;
   if (!trip) return;
@@ -293,11 +317,13 @@ function render() {
   $('slider').setAttribute('aria-valuetext', leave);
   // A later departure must be impossible to mistake for the weather now.
   const later = !driving && state.departAt !== null;
-  $('map-later').hidden = $('to-now').hidden = !later;
-  if (later) $('map-later').textContent = $('to-now').textContent = `Rain chances for ${at(start, 0)}. Back to now`;
+  $('map-later').hidden = !later;
+  if (later) $('map-later').textContent = `Rain chances for ${at(start, 0)}. Back to now`;
   $('pick-time').hidden = driving;
   document.querySelector('#depart label').textContent = driving ? 'Driving' : 'Leave';
   $('route-name').textContent = `${startName(trip)} → ${trip.to}`;
+  const nextUp = driving ? trip.points.findIndex(p => p.offsetSec > state.passedSec + 30) : -1;
+  $('next').hidden = nextUp < 0;
   $('leave').textContent = driving ? `${dur(Math.max(0, trip.duration - state.passedSec))} to go` : leave;
   $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${driving ? '' : `${dur(trip.duration)} · `}${driving ? `${Math.round(trip.distance / 1609.34 - milesAt(trip.points, state.passedSec))} mi to go` : `${Math.round(trip.distance / 1609.34)} mi`}, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
 
@@ -326,6 +352,8 @@ function render() {
 
   // Points behind the car no longer matter; keep their numbering.
   const ahead = rains.map((r, i) => passed(i) ? { kind: 'passed', pop: null } : r);
+  if (nextUp >= 0) $('next').textContent = `Next: ${nameOf(nextUp)}, ${at(times[nextUp], nextUp)}, ${rains[nextUp].pop === null ? 'rain chance unknown' : `${rains[nextUp].pop}% rain`}`;
+  declutter(rains);
   const s = summarize(ahead), head = el('strong'), notes = [];
   if (s.max) head.textContent = `${s.missing || s.loading ? 'Highest known' : 'Highest'} rain chance ${s.max.pop}%, ${s.max.i === 0 ? 'at the start' : s.max.i === last ? 'at the end' : `on ${nameOf(s.max.i)}`}, ${at(times[s.max.i], s.max.i)}`;
   else head.textContent = s.loading ? 'Getting the forecast…' : 'Rain chance unknown for this drive';
@@ -368,32 +396,22 @@ $('cancel').onclick = () => {
 };
 $('reroute').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]]);
 $('here-btn').onclick = weatherHere;
-$('follow').onclick = () => follow(!state.watch);
+$('follow').onclick = () => { state.stopped = !!state.watch; follow(!state.watch); };
 $('recenter').onclick = () => { state.centered = true; $('recenter').hidden = true; if (state.fix) onFix(state.fix); };
 map.on('dragstart', () => { if (state.watch) { state.centered = false; $('recenter').hidden = false; } });
 const setStep = n => { state.departAt = stepToTime(Math.max(0, Math.min(96, n)), Date.now()); render(); };
-// Scrolling past the slider must not move it: a touch counts only if it starts on the
-// handle and moves sideways. Buttons and keys always work.
-let grabbed = true, before = null;
-$('slider').onpointerdown = e => {
-  const r = e.target.getBoundingClientRect(), x = r.left + 12 + (r.width - 24) * e.target.value / e.target.max;
-  grabbed = e.pointerType === 'mouse' || Math.abs(e.clientX - x) < 32;
-  before = state.departAt;
-};
-$('slider').onpointercancel = () => { state.departAt = before; grabbed = false; render(); };
-$('slider').onkeydown = () => { grabbed = true; };
-$('slider').oninput = e => { if (grabbed) setStep(+e.target.value); else render(); };
-$('to-now').onclick = $('map-later').onclick = () => setStep(0);
+handleOnly($('slider'), setStep);
+$('map-later').onclick = () => setStep(0);
 $('earlier').onclick = () => setStep(+$('slider').value - 1);
 $('later').onclick = () => setStep(+$('slider').value + 1);
 $('refresh').onclick = () => { loadForecasts(); radar.refresh(); };
 
 /** A fresh fix without a prompt, or null. Only used to keep up something already asked for. */
+async function allowed() {
+  try { return (await navigator.permissions.query({ name: 'geolocation' })).state === 'granted'; } catch { return false; }
+}
 async function quietFix() {
-  try {
-    if ((await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return null;
-    return await locate(0);
-  } catch { return null; }
+  try { return await allowed() ? await locate(0) : null; } catch { return null; }
 }
 
 let hereTried = 0;
@@ -406,27 +424,36 @@ async function freshenHere() {
   if (fix && here.spot && !state.watch) { radarAround(fix); here.move(fix); }
 }
 
-/** On coming back: a route from "my location" should start from here, not from where I was. */
-async function freshenStart() {
+let startTried = 0;
+/**
+ * "Leave now" is wrong once the car has left. If location is already allowed, notice a car
+ * moving along this route and follow it; on coming back, restart a "my location" route from here.
+ */
+async function freshenStart(returning = false) {
   const trip = state.trip;
-  if (!trip?.hereAt || state.watch || state.departAt !== null || Date.now() - trip.hereAt < 3 * MIN) return;
+  const idleNow = () => trip && trip === state.trip && trip.times && !state.watch && !state.stopped && state.departAt === null && !isEditing() && !$('go').disabled;
+  if (!idleNow() || (!returning && Date.now() - startTried < 45000)) return;
+  startTried = Date.now();
   const fix = await quietFix();
-  if (!fix || trip !== state.trip || state.watch || state.departAt !== null) return;
-  if (map.distance([fix.lat, fix.lon], trip.line[0]) > 500 + fix.accuracy) plan('', trip.to, [0, trip.picks[1]]);
+  if (!fix || !idleNow()) return;
+  const p = progress(trip.line, trip.times, fix.lat, fix.lon);
+  if (fix.moving && fix.accuracy <= 300 && p.off < 200) return follow(true);
+  if (!returning || !trip.hereAt || Date.now() - trip.hereAt < 3 * MIN) return;
+  if (map.distance([fix.lat, fix.lon], trip.line[0]) > 500 + fix.accuracy) plan('', trip.to, [0, trip.picks[1]], true);
   else { trip.hereAt = fix.at; const { entries, busy, ...keep } = trip; store.set('trip', keep); render(); }
 }
 
 let hiddenAt = Date.now();
 function onReturn() {
   if (state.departAt !== null && Date.now() - hiddenAt > 15 * MIN) state.departAt = null;
-  heartbeat(); keepAwake(); freshenStart();
+  heartbeat(); keepAwake(); freshenStart(true);
 }
 
 let radarTried = Date.now();
 function heartbeat() {
   if (document.hidden) return;
   const now = Date.now();
-  radar.label(); followNote(); render(); here.tick(); freshenHere();
+  radar.label(); followNote(); render(); here.tick(); freshenHere(); freshenStart();
   if (now - radarTried > 2 * MIN) { radarTried = now; radar.refresh(); }
   const gaps = state.trip?.entries.some(e => e.error);
   if (state.trip && now - state.tried > (gaps ? 2 : 20) * MIN) loadForecasts();
@@ -438,7 +465,15 @@ addEventListener('online', () => { loadForecasts(); here.refresh(); radar.refres
 /* ---------- start ---------- */
 
 const saved = store.get('trip');
-if (saved?.points) { openTrip(saved); freshenStart(); }
+let opened = false;
+if (saved?.points && saved.options && saved.line) {
+  try { openTrip(saved); opened = true; } catch { closeTrip(); } // not a trip we can read
+}
+if (opened) {
+  // Reloaded mid-drive (Android does this to save memory): carry on following.
+  if (Date.now() - (store.get('follow') || 0) < 30 * MIN) allowed().then(ok => { if (ok && !state.watch) follow(true); });
+  else freshenStart(true);
+}
 else homeRadar();
 if ('serviceWorker' in navigator) {
   // A new version loads whole on the next open; switch at once only if this page just opened.

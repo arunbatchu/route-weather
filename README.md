@@ -34,7 +34,8 @@ NWS issued it or 1 hour since this phone last checked it.
 ## Your location
 
 Used only after a tap on **Weather here**, **Follow drive** or **Use my location**. The app then
-keeps that up to date while it is open: the weather card, and a route that starts from you.
+keeps that up to date while it is open: the weather card, a route that starts from you, and following
+a drive along the open route without a tap, unless you pressed **Stop following**.
 Following works while the app is on screen (it keeps the screen on) and nothing is shared
 with other people. The phone keeps the last route, including its starting point.
 
