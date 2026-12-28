@@ -33,13 +33,18 @@ export const accuracyText = m => m >= 1000 ? `${Math.round(m / 1000)} km` : `${M
 export class Here {
   constructor(map, radar, ui) {
     Object.assign(this, { map, radar, ui, spot: null, entry: null, run: 0 });
+    map.createPane('car').style.zIndex = 650; // above the rain-chance pins
+    map.getPane('car').style.pointerEvents = 'none';
     this.dot = L.layerGroup().addTo(map);
     ui.close.onclick = () => this.close();
     ui.speak.hidden = !('speechSynthesis' in window);
-    ui.speak.onclick = () => {
-      speechSynthesis.cancel();
-      speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(this.spoken), { lang: 'en-US' }));
-    };
+    ui.speak.onclick = () => this.say();
+  }
+
+  say() {
+    if (!this.spot || !this.spoken || !('speechSynthesis' in window)) return;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(this.spoken), { lang: 'en-US' }));
   }
 
   /** While following a drive: keep the card on the car, refetching every couple of miles. */
@@ -54,7 +59,7 @@ export class Here {
     const at = [spot.lat, spot.lon], color = lost ? '#75808a' : '#1a73e8';
     this.dot.clearLayers();
     L.circle(at, { radius: spot.accuracy, color, weight: 1, fillOpacity: .12, interactive: false }).addTo(this.dot);
-    L.circleMarker(at, { radius: 8, color: '#fff', weight: 3, fillColor: color, fillOpacity: 1, interactive: false }).addTo(this.dot);
+    L.circleMarker(at, { pane: 'car', radius: 10, color: '#fff', weight: 3, fillColor: color, fillOpacity: 1, interactive: false }).addTo(this.dot);
   }
 
   async open(spot) {
@@ -69,6 +74,7 @@ export class Here {
   }
 
   close() {
+    this.reveal = this.aloud = false;
     this.spot = null; this.ui.card.hidden = true;
     if ('speechSynthesis' in window) speechSynthesis.cancel();
   }
@@ -136,5 +142,9 @@ export class Here {
     );
     this.spoken = [doubt && where.replace(/\.$/, ''), head, sky.replace(/°F/, ' degrees'), r.why, radar.text.replace(/[()]/g, ', '),
       next.length && `Next hours${oldNext}: ${next.map(h => `${hour(h)}, ${h.pop === null ? 'unknown' : `${h.pop} percent`}`).join('; ')}`].filter(Boolean).join('. ');
+    if (this.reveal) this.ui.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (r.kind === 'loading') return; // wait: it grows, and there is nothing to say yet
+    this.reveal = false;
+    if (this.aloud) { this.aloud = false; this.say(); }
   }
 }

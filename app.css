@@ -22,6 +22,8 @@ p { margin: 0; }
 .fine { font-size: 13px; color: var(--soft); }
 .fine a { color: inherit; }
 
+header :focus-visible { outline-color: #ffd35c; }
+::placeholder { color: #647380; opacity: 1; }
 header { background: var(--bar); color: #fff; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; z-index: 2; }
 form { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 12px; align-items: center; }
 form input { min-height: 48px; width: 100%; min-width: 0; padding: 0 12px; border: 0; border-radius: 10px; background: #fff; color: #13212c; }
@@ -30,28 +32,57 @@ form input { min-height: 48px; width: 100%; min-width: 0; padding: 0 12px; borde
 #edit-tools { grid-column: 1 / -1; }
 #edit-tools:not(:has(button:not([hidden]))) { display: none; }
 #edit-tools button { flex: 1; }
-.editing #trip, .editing #map-later { display: none; }
+.editing #trip, .editing #answer, .editing #map-later { display: none; }
 form input::placeholder { color: #6b7a86; }
 #go { grid-column: 1 / -1; background: #ffd35c; color: #2b2100; border: 0; font-weight: 700; }
 #go:disabled { opacity: .65; }
 #edit { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: none; border: 0; color: #fff; text-align: left; padding: 0; }
-#route-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#route-name { font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-height: 1.25; overflow-wrap: anywhere; }
 #edit b { color: #ffd35c; }
-#error { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: #ffe9b8; color: #5a3b00; }
+#error { flex-basis: 100%; order: 2; margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: #ffe9b8; color: #5a3b00; }
 
 main { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
-#map-area { position: relative; height: 44dvh; min-height: 250px; }
-#map { position: absolute; z-index: 0; inset: 0 0 56px; background: #dfe6ea; }
-#map-tools { position: absolute; z-index: 1; top: 10px; left: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+#answer { position: sticky; top: 0; z-index: 4; min-height: 116px; padding: 10px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+#answer.tall { position: static; }
+#map-area, #here { scroll-margin-top: var(--pinned, 0); }
+#answer.bad { background: var(--warn-bg); color: var(--warn-ink); }
+#meet { margin-top: 2px; line-height: 1.35; }
+#trail { margin-top: 4px; font-size: 15px; color: var(--soft); }
+#answer.bad #trail { color: inherit; }
+#replan { width: 100%; margin-top: 8px; font-weight: 700; color: var(--ink); }
+#map-area { position: relative; height: 44dvh; min-height: 250px; display: flex; flex-direction: column; }
+#map { position: relative; z-index: 0; flex: 1; min-height: 0; background: #dfe6ea; }
+/* Quieter streets, so light rain stands out; darker at night. Radar colours are untouched. */
+.leaflet-tile-pane { filter: saturate(.3); }
+@media (prefers-color-scheme: dark) {
+  .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(.3) contrast(.8); }
+  #map { background: #1a1f23; }
+  .leaflet-bar a, .leaflet-bar a:hover { background: var(--card); color: var(--ink); border-color: var(--line); }
+  .leaflet-container .leaflet-control-attribution { background: #17232ccc; color: var(--soft); }
+  .leaflet-control-attribution a { color: var(--accent); }
+}
+/* Old radar must look old on the map itself, not only in the text under it. */
+#map-area:has(#radar-time.old) #map::after { content: ""; position: absolute; inset: 0; z-index: 900; border: 4px solid #e08a00; pointer-events: none; }
+#map-tools { position: absolute; z-index: 1; top: 10px; left: 10px; right: 64px; display: flex; flex-flow: row wrap; gap: 8px; pointer-events: none; }
+#map-tools button { pointer-events: auto; }
+/* Following: a bigger map with nothing on top of it, and large buttons in thumb reach. */
+.following #map-area { height: 50dvh; margin-bottom: 68px; }
+.following #map-tools { top: calc(100% + 8px); left: 12px; right: 12px; flex-wrap: nowrap; }
+.following #map-tools button { flex: 1; min-height: 56px; padding: 0 6px; font-size: 17px; line-height: 1.15; box-shadow: none; }
+.following .leaflet-control-zoom, .unsure:not(.editing) #follow-note { display: none; }
 #map-tools button { padding: 0 14px; font-weight: 600; box-shadow: 0 1px 5px #0006; }
 #map-tools button[aria-pressed=true] { background: #1a73e8; color: #fff; border-color: #1a73e8; }
-#map-later { width: 100%; }
-#next { font-weight: 700; }
+/* The later-time notice takes the route name's place, so nothing below it moves under a finger. */
+header:has(#map-later:not([hidden])) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+header:has(#map-later:not([hidden])) #edit { width: auto; order: 1; }
+header:has(#map-later:not([hidden])) #route-name { display: none; }
+header:has(#map-later:not([hidden])) form { width: 100%; }
+#map-later { flex: 1; min-width: 0; padding: 4px 10px; line-height: 1.2; }
 .later { background: #ffd35c; color: #2b2100; border-color: #b98a00; font-weight: 700; }
 #slider, #scrub { touch-action: pan-y; }
 #map-tools button:disabled { color: var(--soft); }
 .leaflet-touch .leaflet-bar a, .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; font-size: 22px; }
-#radar { position: absolute; inset: auto 0 0; height: 56px; display: flex; align-items: center; gap: 10px; padding: 4px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+#radar { min-height: 56px; display: flex; align-items: center; gap: 10px; padding: 4px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
 #play { width: 48px; flex: none; padding: 0; display: grid; place-items: center; }
 #play::before { content: ''; border-left: 14px solid currentColor; border-block: 9px solid transparent; margin-left: 3px; }
 #play.playing::before { width: 14px; height: 16px; border: solid currentColor; border-width: 0 5px; margin: 0; }
@@ -68,7 +99,7 @@ input[type=range] { flex: 1; min-width: 0; height: 48px; margin: 0; accent-color
 #track { position: relative; flex: 1; min-width: 0; display: flex; }
 #track #scrub { width: 100%; }
 #track:has(.ahead)::before { content: ""; position: absolute; top: calc(50% - 13px); left: calc(7px + var(--now) * (100% - 16px)); width: 3px; height: 26px; border-radius: 2px; background: var(--soft); pointer-events: none; }
-#radar #stamp { flex: none; width: 146px; }
+#radar #stamp { flex: none; min-width: 146px; max-width: 60%; }
 /* Colours read off the NOAA legend, about 5 to 70 dBZ */
 #key i { width: 56px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, #6b7db0, #415f9f, #5ab4cc, #33d566, #0a8f12, #06570a, #ffe100, #ffa000, #f00000, #a00000, #ff9dff, #8a00ff); }
 
@@ -78,27 +109,29 @@ input[type=range] { flex: 1; min-width: 0; height: 48px; margin: 0; accent-color
 #here-body .why { color: var(--gap); font-weight: 600; }
 #here .row button { flex: 1; }
 #follow-note { margin: 10px 12px 0; border-radius: 10px; }
-#reroute { width: 100%; margin-top: 12px; }
+#reroute { width: 100%; margin-top: 10px; }
 #stops .passed { display: none; }
 /* Where the car should be at the time the look-ahead is showing. */
 .ghost { width: 0 !important; height: 0 !important; }
 .ghost::before { content: ""; position: absolute; left: -10px; top: -10px; width: 20px; height: 20px; border-radius: 50%; border: 4px solid #13212c; background: #ffd35c; box-shadow: 0 0 0 2px #fff; }
-.ghost span { position: absolute; left: 0; bottom: 18px; transform: translateX(-50%); white-space: nowrap; padding: 3px 8px; border-radius: 8px; background: #ffd35c; color: #13212c; font: 700 14px/1.3 Roboto, system-ui, sans-serif; box-shadow: 0 1px 4px #0007; }
+.ghost span { position: absolute; left: 0; top: 16px; transform: translateX(-50%); white-space: nowrap; padding: 3px 8px; border-radius: 8px; background: #ffd35c; color: #13212c; font: 700 14px/1.3 Roboto, system-ui, sans-serif; box-shadow: 0 1px 4px #0007; }
 .pin.covered { visibility: hidden; }
-.pin .passed { opacity: .45; }
+.pin:has(.passed) { visibility: hidden; }
+/* Fade what is known around the car marker, never what is unknown or old. */
+.leaflet-marker-pane:has(~ .leaflet-car-pane .ghost) .pin:not(:has(.missing, .stale)) { opacity: .55; }
 #trip { padding: 4px 12px 0; }
 #places { display: grid; gap: 4px; margin-top: 16px; }
 #places select { width: 100%; min-height: 48px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 0 8px; text-overflow: ellipsis; }
 #places label { font-size: 13px; color: var(--soft); }
-#depart { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 8px 0; border-bottom: 1px solid var(--line); }
+#depart { background: var(--bg); padding: 8px 0; border-bottom: 1px solid var(--line); }
 .row { display: flex; align-items: center; gap: 10px; }
 #depart label { color: var(--soft); }
 #leave { font-size: 20px; font-weight: 700; }
 #earlier, #later { width: 48px; flex: none; font-size: 22px; line-height: 1; }
 #arrive { font-size: 14px; color: var(--soft); }
-#summary { margin: 12px 0; }
-#summary strong { display: block; font-size: 20px; line-height: 1.25; text-wrap: balance; }
-#summary .warn { margin-top: 8px; border-radius: 10px; }
+#summary strong { display: block; font-size: 24px; line-height: 1.2; text-wrap: balance; }
+#summary .warn { padding: 0; margin-top: 2px; background: none; color: var(--gap); }
+#answer.bad .warn { color: inherit; }
 
 #stops { list-style: none; margin: 0; padding: 0; }
 #stops button { width: 100%; display: grid; grid-template-columns: 78px 1fr 68px; gap: 10px; align-items: center; text-align: left; padding: 10px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
@@ -121,22 +154,21 @@ footer { padding: 16px 12px 24px; }
 .leaflet-container { font: inherit; }
 .leaflet-control-attribution { font-size: 11px; }
 
-/* Phone on its side: map stays put on the left, everything else scrolls on the right. */
-@media (orientation: landscape) and (max-height: 599px) {
+/* Phone on its side, or a wide screen: map stays put on the left, the rest scrolls on the right. */
+@media (orientation: landscape) and (max-height: 599px), (min-width: 800px) {
   main { container-type: size; display: grid; grid-template-columns: 1fr 1fr; align-content: start; }
   main > * { grid-column: 2; min-width: 0; }
   #map-area { grid-column: 1; grid-row: 1 / span 20; position: sticky; top: 0; height: 100cqh; min-height: 0; align-self: start; }
-  #depart { position: static; }
+  .following #map-area { height: calc(100cqh - 68px); }
+  #answer { position: static; min-height: auto; }
+  #map-area, #here { scroll-margin-top: 0; }
+}
+@media (orientation: landscape) and (max-height: 599px) {
   header { padding-block: calc(4px + env(safe-area-inset-top)) 4px; }
   form { grid-template-columns: auto 1fr auto auto 1fr auto; }
   #to, #go { grid-column: auto; }
   #go { padding: 0 12px; }
 }
-
 @media (min-width: 800px) and (min-height: 600px) {
-  main { display: grid; grid-template-columns: 1fr 400px; overflow: hidden; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; }
-  main > :not(#map-area) { grid-column: 2; }
-  #radar-warn { grid-row: 1; } #key { grid-row: 2; } #here { grid-row: 3; } #follow-note { grid-row: 4; } #trip { grid-row: 5; } footer { grid-row: 6; }
-  #map-area { height: auto; grid-row: 1 / -1; }
-  #trip { overflow-y: auto; }
+  main { grid-template-columns: 1fr 400px; }
 }

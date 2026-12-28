@@ -210,6 +210,25 @@ export class Radar {
     return { time: f.time, echo: !isBlank(g.getImageData(0, 0, 5, 5).data) };
   }
 
+  /** Rain near a spot in the newest image, not an estimate. */
+  over(lat, lon) {
+    const f = this.frames.at(-1);
+    if (!f?.grid || this.stale) return null;
+    const [x1] = merc(this.box[0], this.box[1]), [, y2] = merc(this.box[2], this.box[3]), [x, y] = merc(lon, lat);
+    return rainLater(f.grid, { vx: 0, vy: 0 }, (x - x1) / CELL, (y2 - y) / CELL, 0);
+  }
+
+  /** Why the newest image cannot be relied on, or null. */
+  trouble() {
+    const f = this.frames.at(-1), bad = text => ({ bad: true, text: `${text}, so this is the forecast alone. It may be raining.` });
+    if (!this.covered) return bad('There is no radar here');
+    if (!f) return this.loading ? { text: 'Checking radar…' } : bad('Radar did not load');
+    if (f.state === 'failed') return bad('The newest radar image is missing');
+    if (this.stale) return bad('Radar is old');
+    if (f.state === 'blank') return bad('The newest radar image is empty');
+    return null;
+  }
+
   /** Estimated rain near a spot at a time up to two hours ahead: true, false, or null for unknown. */
   expect(lat, lon, t) {
     const f = this.frames.at(-1), min = f && (t - Date.parse(f.time)) / MIN;
@@ -223,6 +242,7 @@ export class Radar {
     clearTimeout(this.back);
     this.back = setTimeout(() => { if (!this.playing && this.frames.length) this.show(this.now); }, 20000);
   }
+  latest() { this.pause(); clearTimeout(this.back); if (this.frames.length) this.show(this.now); }
   toggle() { if (this.playing) { this.pause(); this.returnSoon(); } else this.play(); }
   pause() { this.playing = false; clearTimeout(this.timer); this.button(); }
   /** From now to two hours ahead, twice, then back to now. With no look-ahead, the past hour. */
@@ -269,8 +289,12 @@ export class Radar {
       if (!this.loading) w = 'Radar did not load. The map cannot show whether it is raining.';
     } else {
       const t = Date.parse((est || f).time);
-      time.textContent = clock(t, CONFIG.homeTz, { zone: true });
-      note.textContent = est ? `Estimate, in ${soon(t - now)}` : f.state === 'failed' ? 'frame missing' : f.state === 'blank' ? 'empty frame' : `${f === newest ? 'Latest' : 'Past'}, ${ago(now - t)}`;
+      const at = clock(t, CONFIG.homeTz);
+      // The bold words are never a bare time: next to a phone's clock that reads as a slow clock.
+      [time.textContent, note.textContent] = est ? [`In ${soon(t - now)}`, `Estimate, ${at}`]
+        : f.state === 'failed' ? ['Image missing', at] : f.state === 'blank' ? ['Empty image', at]
+          : f !== newest ? ['Past radar', `${ago(now - t)}, ${at}`]
+            : [this.stale ? 'Old radar' : 'Latest radar', `${ago(now - t)}, ${at}`];
       const age = now - Date.parse(newest.time);
       const gaps = this.frames.filter(x => x.state === 'failed').length;
       if (this.frames.every(x => x.state === 'failed')) w = 'No radar images loaded. The map cannot show whether it is raining.';
@@ -280,7 +304,8 @@ export class Radar {
       else if (gaps) w = `${gaps} of ${this.frames.length} radar images did not load.`;
       if (this.failed) w = `${w || `Showing radar from ${ago(age)}.`} Could not get newer images.`;
     }
-    time.classList.toggle('bad', !!f && f.state !== 'ok');
+    time.classList.toggle('bad', !!f && (f.state !== 'ok' || this.stale));
+    time.classList.toggle('old', !!newest && this.stale); // frames the map in amber
     warn.textContent = w; warn.hidden = !w;
     this.ahead = est ? Date.parse(est.time) : null;
     this.onshow?.(this.ahead);

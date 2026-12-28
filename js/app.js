@@ -23,6 +23,13 @@ const here = new Here(map, radar, { card: $('here'), body: $('here-body'), speak
 radar.onupdate = () => { if (here.spot) here.render(); render(); };
 radar.onshow = t => lookAhead(t);
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('map'));
+// The answer stays pinned unless it is so tall (large text) that it would cover the app.
+const pin = new ResizeObserver(() => {
+  const main = document.querySelector('main'), h = $('answer').offsetHeight, tall = h > main.clientHeight * .4;
+  $('answer').classList.toggle('tall', tall);
+  main.style.setProperty('--pinned', `${tall ? 0 : h}px`);
+});
+pin.observe($('answer')); pin.observe(document.querySelector('main'));
 
 /* ---------- search and route ---------- */
 
@@ -80,7 +87,7 @@ const isEditing = () => !$('form').hidden;
 /** quiet: a refresh nobody tapped for. It must never disturb the screen if it fails. */
 async function plan(from, to, picks = [0, 0], quiet = false) {
   const job = ++state.job;
-  if (!quiet) { fail(''); for (const id of ['go', 'reroute']) $(id).disabled = true; }
+  if (!quiet) { fail(''); for (const id of ['go', 'reroute', 'replan']) $(id).disabled = true; }
   if (!quiet) $('go').textContent = from ? 'Finding route…' : 'Finding you…';
   try {
     const a = from ? await findPlace(from) : await herePlace(), b = await findPlace(to);
@@ -100,7 +107,7 @@ async function plan(from, to, picks = [0, 0], quiet = false) {
 }
 
 function idle() {
-  for (const id of ['go', 'reroute']) $(id).disabled = false;
+  for (const id of ['go', 'reroute', 'replan']) $(id).disabled = false;
   $('go').textContent = 'Check route';
 }
 
@@ -111,6 +118,7 @@ function editing(on) {
   // The old route's rain must not sit under a new destination.
   document.body.classList.toggle('editing', on && !!state.trip);
   if (on && state.trip) routeLayer.remove(); else routeLayer.addTo(map);
+  $('answer').hidden = on || !state.trip;
   $('form').hidden = !on; $('edit').hidden = on || !state.trip;
 }
 
@@ -127,7 +135,7 @@ function openTrip(trip) {
   drawPlaces();
   drawRoute();
   const b = L.latLngBounds(trip.line);
-  map.invalidateSize().fitBounds(b, { padding: [36, 36] });
+  map.invalidateSize().fitBounds(b, { paddingTopLeft: [36, 76], paddingBottomRight: [36, 36] });
   // Radar for the route plus about 70 km: enough to see what is heading for it.
   const p = 0.65;
   radar.setArea([b.getWest() - p, b.getSouth() - p, b.getEast() + p, b.getNorth() + p]);
@@ -148,7 +156,7 @@ function closeTrip() {
   state.trip = null; state.driveStart = null; state.offRoute = false; state.departAt = null;
   store.set('trip', null);
   routeLayer.clearLayers(); pins = [];
-  $('trip').hidden = true; $('from').value = $('to').value = '';
+  $('trip').hidden = true; document.body.classList.remove('unsure'); $('from').value = $('to').value = '';
   editing(true); followNote();
   if (!state.watch) map.fitBounds(CONFIG.homeView);
   homeRadar();
@@ -179,9 +187,10 @@ async function weatherHere() {
   try {
     const spot = state.fix && Date.now() - state.fix.at < 15000 ? state.fix : await locate();
     radarAround(spot);
+    radar.latest(); // the card is about now, so the map above it must be too
     map.setView([spot.lat, spot.lon], Math.max(map.getZoom(), 11));
+    here.reveal = true; here.aloud = !!state.watch; // driving: eyes on the road
     here.open(spot);
-    $('here').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   } catch (e) { fail(e.message); } finally { b.disabled = false; b.textContent = 'Weather here'; }
 }
 
@@ -209,6 +218,7 @@ function follow(on) {
     const t = state.trip; // saved before live tracking existed: fetch its timings
     if (t && !t.times) plan(t.from, t.to, t.picks);
   }
+  document.body.classList.toggle('following', !!on);
   $('follow').setAttribute('aria-pressed', !!on);
   $('follow').textContent = on ? 'Stop following' : 'Follow drive';
   $('recenter').hidden = true;
@@ -224,7 +234,7 @@ function onFix(fix) {
     state.vague = fix.accuracy > 300; // too rough to place on a road: keep the last good position
     state.wrongWay = fix.heading !== null && turn(fix.heading, p.dir) > 120;
     state.offRoute = !state.vague && p.off > 400 + fix.accuracy;
-    if (!state.vague && !state.offRoute && !state.wrongWay) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; }
+    if (!state.vague && !state.offRoute && !state.wrongWay) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; state.goodAt = fix.at; }
   }
   here.move(fix);
   radarAround(fix);
@@ -289,16 +299,21 @@ function drawPlaces() {
   }));
 }
 
+/**
+ * While following: do we know where on the route the car is? One rough fix is ridden out from the
+ * last good one; a minute of them, or three minutes of silence, is not.
+ */
+const placed = now => state.driveStart !== null && !state.offRoute && !state.wrongWay && now - state.goodAt < (state.vague ? 1 : 3) * MIN;
+
 /** When the drive started or will start, or null when we cannot place the car on the route. */
 function driveFrom(now) {
   const trip = state.trip;
   if (!trip?.times || isEditing()) return null;
   if (!state.watch) return state.departAt ?? now;
-  const lost = !state.fix || now - state.fix.at > 3 * MIN;
-  return lost || state.offRoute || state.vague || state.wrongWay ? null : state.driveStart;
+  return placed(now) ? state.driveStart : null;
 }
 
-const ghost = L.marker([0, 0], { interactive: false, keyboard: false, zIndexOffset: 2000 });
+const ghost = L.marker([0, 0], { pane: 'car', interactive: false, keyboard: false, zIndexOffset: 2000 });
 /** While the radar shows a time ahead, show where the car should be then. */
 function lookAhead(t) {
   const trip = state.trip, start = t === null ? null : driveFrom(Date.now());
@@ -318,37 +333,91 @@ function lookAhead(t) {
     state.looking = { center: map.getCenter(), zoom: map.getZoom(), moved: false };
     const from = Math.max(0, (Date.now() - start) / 1000), ahead = trip.line.filter((_, i) => trip.times[i] >= from && trip.times[i] <= from + 7200);
     const b = L.latLngBounds([positionAt(trip.line, trip.times, from), positionAt(trip.line, trip.times, from + 7200), ...ahead]);
-    if (!map.getBounds().contains(b)) map.fitBounds(b, { paddingTopLeft: [50, 60], paddingBottomRight: [60, 30], maxZoom: 12, animate: false });
+    if (!map.getBounds().contains(b)) map.fitBounds(b, { paddingTopLeft: [70, 80], paddingBottomRight: [80, 50], maxZoom: 12, animate: false });
     state.looking.fitted = map.getZoom();
   }
 }
 
-/** The answer in words, checked minute by minute, so nobody has to watch the map to get it. */
-function meetRain(now) {
+/** When the drive meets estimated rain, checked minute by minute. null when radar cannot look ahead. */
+function radarAhead(now) {
   const trip = state.trip, start = driveFrom(now), until = radar.until;
-  if (start === null || until === null) return '';
-  const at = t => clock(t, CONFIG.homeTz), arrive = start + trip.duration * 1000, end = Math.min(arrive, until), first = Math.max(now, start);
+  if (start === null || until === null) return null;
+  const arrive = start + trip.duration * 1000, end = Math.min(arrive, until), first = Math.max(now, start);
   const look = t => radar.expect(...positionAt(trip.line, trip.times, (t - start) / 1000), t);
-  if (first > arrive - 3 * MIN) return look(first) ? 'Radar estimate: rain near you now.' : '';
-  if (first > end) return ''; // leaves after the estimate stops
-  let unknown = false;
   const spells = [];
+  if (first > arrive - 3 * MIN) return { arriving: true, spells: look(first) ? [{ from: first, to: first }] : spells };
+  if (first > end) return null; // leaves after the estimate stops
+  let unknown = false;
   for (let t = first; t <= end; t += MIN) {
     const rain = look(t), last = spells.at(-1);
     if (rain && last && t - last.to <= 5 * MIN) last.to = t; // a gap this short is not worth a mention
     else if (rain) spells.push({ from: t, to: t });
     if (rain === null) unknown = true;
   }
-  // Say how far this looked: "none seen" must never cover road that was not checked.
-  const limit = end < arrive ? ` It cannot see past ${at(end)}.` : '', gap = unknown ? ' It cannot see part of your drive.' : '';
-  if (spells.length) {
-    const [one, two] = spells, lasts = one.to + 5 * MIN >= end;
-    return `Radar estimate: ${one.from === now ? 'rain near you now' : `you meet rain about ${at(one.from)}, ${Math.round(milesAt(trip.points, (one.from - start) / 1000))} mi in`}`
-      + `${lasts ? (limit ? `, still raining at ${at(end)}` : ', and for the rest of the way') : one.to - one.from >= 5 * MIN ? `, until about ${at(one.to)}` : ', briefly'}`
-      + `${two ? `, then again about ${at(two.from)}` : ''}.${limit}${gap}`;
+  return { spells, unknown, end, limited: end < arrive };
+}
+
+/** What radar can still say when it cannot look ahead. Its silence must never read as "dry". */
+function radarOnly(now) {
+  const trip = state.trip, start = driveFrom(now), trouble = radar.trouble();
+  if (start === null) return {};
+  if (trouble) return trouble;
+  if (start > now) return { text: 'Radar only looks two hours ahead, so this is the forecast alone.' };
+  const rain = radar.over(...positionAt(trip.line, trip.times, (now - start) / 1000));
+  if (rain) return { rain, text: radar.loading ? 'Radar shows it. Checking for how long…' : `Radar shows it, but cannot say for how long: ${radar.why}.` };
+  if (radar.loading) return { text: 'Checking radar ahead…' };
+  return { text: `Radar cannot look ahead: ${radar.why}. New showers can form.` };
+}
+
+const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; $(id).hidden = !text; };
+
+/**
+ * One answer to "will I hit rain, and when?": radar first, then the forecast. Everything that
+ * makes it doubtful is said in the same place, so no line on its own can sound dry.
+ */
+function answer({ now, s, times, at, notes, driving, trail }) {
+  const trip = state.trip, finding = !!state.watch && !state.fix && now - state.since < 30000, unsure = !!state.watch && !finding && !placed(now);
+  const m = unsure || finding ? null : radarAhead(now), sky = m || unsure || finding ? {} : radarOnly(now), clk = t => clock(t, CONFIG.homeTz), one = m?.spells[0], two = m?.spells[1];
+  const gaps = s.missing || s.loading, top = s.max && at(times[s.max.i], s.max.i);
+  let head, detail = '';
+  if (finding) head = 'Finding you…';
+  else if (unsure) {
+    head = 'Can’t tell if rain is ahead';
+    detail = `${$('follow-note').textContent} It may be raining.${s.max ? ` Forecast along this route: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.` : ''}`;
+  } else if (one) {
+    const mins = Math.round((one.from - now) / MIN);
+    head = mins < 1 ? (driving || !trip.from ? 'Rain near you now' : 'Rain at the start now')
+      : driving ? `Rain in about ${mins > 10 ? Math.round(mins / 5) * 5 : mins} min` : `Rain about ${clk(one.from)}`;
+    if (!m.arriving) {
+      // Say how far this looked: silence must never cover road that was not checked.
+      detail = `Radar estimate${one.to + 5 * MIN >= m.end ? (m.limited ? `, still raining at ${clk(m.end)}` : ', for the rest of the way') : one.to - one.from >= 5 * MIN ? `, until about ${clk(one.to)}` : ', briefly'}`
+        + `${two ? `, then again about ${clk(two.from)}` : ''}.${m.limited ? ` It cannot see past ${clk(m.end)}.` : ''}${m.unknown ? ' It cannot see part of your drive.' : ''}`;
+    }
+    if (s.max) detail += ` Forecast: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.`;
+  } else {
+    head = !s.max ? (s.loading ? 'Getting the forecast…' : 'Can’t tell if rain is ahead')
+      : gaps || s.max.pop < 15 ? `Highest ${gaps ? 'known ' : ''}rain chance ${s.max.pop}%, about ${top}` : `${s.max.pop}% chance of rain about ${top}`;
+    if (m && !m.arriving) {
+      detail = m.unknown ? 'Radar cannot see part of your drive. It may rain there.'
+        : m.limited ? `Radar estimate shows none up to ${clk(m.end)} and cannot see past that. New showers can form.`
+          : 'Radar estimate shows none on your way yet. New showers can form.';
+    }
+    if (sky.rain) {
+      if (s.max) sky.text += ` Forecast: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.`;
+      head = driving || !trip.from ? 'Rain near you now' : 'Rain at the start now';
+    }
+    if (sky.text) detail = sky.text;
   }
-  if (unknown) return 'Radar estimate: it cannot see part of your drive. It may rain there.';
-  return limit ? `Radar estimate: none seen up to ${at(end)}, but new showers can form.${limit}` : 'Radar estimate: none seen on your way, but new showers can form.';
+  const text = [head, ...notes].join('|');
+  if ($('summary').dataset.text !== text) {
+    $('summary').dataset.text = text;
+    $('summary').replaceChildren(el('strong', '', head), ...notes.map(n => el('p', 'warn', n)));
+  }
+  setText('meet', detail.trim());
+  setText('trail', unsure || finding ? '' : trail);
+  $('replan').hidden = !unsure || !(state.offRoute || state.wrongWay);
+  $('answer').classList.toggle('bad', unsure || !!sky.bad || (!s.max && !s.loading) || !!s.missing);
+  document.body.classList.toggle('unsure', unsure); // the note is in the answer, so do not repeat it
 }
 
 let pins = [];
@@ -401,18 +470,17 @@ function render() {
   const later = !driving && state.departAt !== null;
   $('map-later').hidden = !later;
   if (later) $('map-later').textContent = `Rain chances for ${at(start, 0)}. Back to now`;
-  $('pick-time').hidden = driving;
-  document.querySelector('#depart label').textContent = driving ? 'Driving' : 'Leave';
   $('route-name').textContent = `${startName(trip)} → ${trip.to}`;
-  const nextUp = driving ? trip.points.findIndex(p => p.offsetSec > state.passedSec + 30) : -1;
-  $('next').hidden = nextUp < 0;
-  $('leave').textContent = driving ? `${dur(Math.max(0, trip.duration - state.passedSec))} to go` : leave;
-  $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${driving ? '' : `${dur(trip.duration)} · `}${driving ? `${Math.round(trip.distance / 1609.34 - milesAt(trip.points, state.passedSec))} mi to go` : `${Math.round(trip.distance / 1609.34)} mi`}, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
+  const driven = driving ? milesAt(trip.points, state.passedSec) : 0;
+  $('depart').hidden = driving;
+  $('leave').textContent = leave;
+  const trail = driving ? `${dur(Math.max(0, trip.duration - state.passedSec))} to go · ${Math.round(trip.distance / 1609.34 - driven)} mi · arrive ${at(start + trip.duration * 1000, last)}, no traffic` : '';
+  $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${dur(trip.duration)} · ${Math.round(trip.distance / 1609.34)} mi, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
 
   const times = trip.points.map(p => start + p.offsetSec * 1000);
   const rains = trip.entries.map((e, i) => rainAt(e, times[i], now));
   const nameOf = i => i === 0 ? startName(trip) : i === last ? trip.to
-    : [trip.points[i].road, `${Math.round(trip.points[i].miles)} mi in`].filter(Boolean).join(', ');
+    : [trip.points[i].road, driving ? `in ${Math.max(0, Math.round(trip.points[i].miles - driven))} mi` : `${Math.round(trip.points[i].miles)} mi in`].filter(Boolean).join(', ');
 
   const passed = i => driving && trip.points[i].offsetSec < state.passedSec - 30;
 
@@ -434,20 +502,16 @@ function render() {
 
   // Points behind the car no longer matter; keep their numbering.
   const ahead = rains.map((r, i) => passed(i) ? { kind: 'passed', pop: null } : r);
-  if (nextUp >= 0) $('next').textContent = `Next: ${nameOf(nextUp)}, ${at(times[nextUp], nextUp)}, ${rains[nextUp].pop === null ? 'rain chance unknown' : `${rains[nextUp].pop}% rain`}`;
   declutter(ahead);
   lookAhead(radar.ahead ?? null);
-  $('meet').textContent = meetRain(now); $('meet').hidden = !$('meet').textContent;
-  const s = summarize(ahead), head = el('strong'), notes = [];
-  if (s.max) head.textContent = `${s.missing || s.loading ? 'Highest known' : 'Highest'} rain chance ${s.max.pop}%, ${s.max.i === 0 ? 'at the start' : s.max.i === last ? 'at the end' : `on ${nameOf(s.max.i)}`}, ${at(times[s.max.i], s.max.i)}`;
-  else head.textContent = s.loading ? 'Getting the forecast…' : 'Rain chance unknown for this drive';
+  const s = summarize(ahead), notes = [];
   if (s.missing) notes.push(s.missing === s.total ? 'No forecast for any point on this route. It may be raining.' : `No forecast for ${s.missing} of ${s.total} points. It may be raining there.`);
   if (s.stale) notes.push(`${s.stale} of ${s.total} points use an old forecast.`);
   if (trip.hereAt && !driving && now - trip.hereAt > 10 * MIN) notes.push(`This route starts where you were at ${moment(trip.hereAt, tzAt(0), now)}.`);
   const cover = coverage(trip.points, CONFIG.radarExtent);
   if (cover === 'none') notes.push('This route is outside the radar layer. The map cannot show rain on it.');
   if (cover === 'part') notes.push('Part of this route is outside the radar layer.');
-  $('summary').replaceChildren(head, ...notes.map(n => el('p', 'warn', n)));
+  answer({ now, s, times, at, notes, driving, trail });
 
   const got = trip.entries.filter(e => e.forecast), oldest = key => Math.min(...got.map(key));
   const bits = [];
@@ -478,7 +542,7 @@ $('cancel').onclick = () => {
   $('from').value = state.trip.from; $('to').value = state.trip.to;
   editing(false); render();
 };
-$('reroute').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]]);
+$('reroute').onclick = $('replan').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]]);
 $('here-btn').onclick = weatherHere;
 $('follow').onclick = () => { 
   state.stopped = !!state.watch;

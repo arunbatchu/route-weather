@@ -34,6 +34,12 @@
 </header>
 
 <main>
+  <section id="answer" aria-label="Rain on your way" hidden>
+    <div id="summary" role="status"></div>
+    <p id="meet" hidden></p>
+    <button id="replan" type="button" hidden>New route from where I am</button>
+    <p id="trail" hidden></p>
+  </section>
   <section id="map-area" aria-label="Map and radar">
     <div id="map"></div>
     <div id="map-tools">
@@ -70,16 +76,13 @@
         <input id="slider" type="range" min="0" max="96" value="0">
         <button id="later" type="button" aria-label="15 minutes later">+</button>
       </div>
-      <p id="next" hidden></p>
-      <p id="meet" hidden></p>
       <p id="arrive"></p>
     </div>
-    <button id="reroute" type="button">New route from where I am</button>
-    <div id="summary" role="status"></div>
     <ol id="stops"></ol>
     <div id="places"></div>
     <p id="meta" class="fine"></p>
     <button id="refresh" type="button">Refresh weather</button>
+    <button id="reroute" type="button">New route from where I am</button>
   </section>
   <footer class="fine">
     Drive times are without traffic. Forecasts: <a href="https://www.weather.gov/sju/">National Weather Service</a>.

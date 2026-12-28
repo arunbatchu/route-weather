@@ -41,7 +41,7 @@ async function open(o = {}, opts = {}) {
     if (u.host.startsWith('nominatim')) return send(place(u.searchParams.get('q')));
     if (u.host.startsWith('router')) return send(S.osrm);
     if (u.pathname.startsWith('/points/')) return S.points === null || (S.point && !S.point(1)) ? send(null) : send({ properties: { ...point.properties, forecastHourly: S.point ? S.point(+u.pathname.split('/')[2].split(',')[0]) : `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
-    if (u.host === 'api.weather.gov') return send(S.nws(+u.pathname.split('/')[3]));
+    if (u.host === 'api.weather.gov') return send(await S.nws(+u.pathname.split('/')[3]));
     if (u.searchParams.get('request') === 'GetCapabilities') return send(S.caps);
     return send(await S.frame(u.searchParams.get('time'), u.searchParams));
   });
@@ -57,9 +57,9 @@ const cases = {
   async 'normal route with the recorded San Juan forecast'() {
     const a = await open(); await a.go();
     assert.equal(await a.page.locator('#stops li').count(), 11);
-    assert.match(await a.text('#summary'), /Highest rain chance \d+%/);
+    assert.match(await a.text('#summary'), /^Rain at the start now/);
     assert.equal(await a.page.locator('#stops .missing').count(), 0);
-    assert.match(await a.text('#radar-time'), /12:48\sPM AST/);
+    assert.match(await a.text('#radar-note'), /12:48\sPM/);
     assert.equal(await a.page.locator('#radar-warn').isVisible(), false);
     assert.equal(await a.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     const asked = a.seen.map(u => u.searchParams.get('time')).filter(Boolean);
@@ -76,19 +76,19 @@ const cases = {
     const p1 = await pops(); assert.equal(p1[0], '30%'); assert.equal(p1[10], '40%');
     assert.equal(a.seen.filter(u => u.host === 'api.weather.gov').length, a.seen.slice(0, before).filter(u => u.host === 'api.weather.gov').length);
     await a.page.locator('#slider').fill('96'); // past the end of this forecast
-    assert.match(await a.text('#summary'), /unknown[\s\S]*may be raining/);
+    assert.match(await a.text('#summary'), /Can’t tell[\s\S]*may be raining/);
     return a;
   },
   async 'NWS completely down'() {
     const a = await open({ points: null }); await a.go();
-    assert.match(await a.text('#summary'), /Rain chance unknown for this drive/);
+    assert.match(await a.text('#summary'), /(Can’t tell if rain is ahead|^Rain (at|about))[\s\S]*No forecast for any point[\s\S]*may be raining/);
     assert.equal(await a.page.locator('#stops .missing').count(), 11);
     assert.doesNotMatch(await a.text('#stops'), /\d%/);
     return a;
   },
   async 'some points missing, some null'() {
     const a = await open({ nws: i => i === 2 ? null : i === 5 ? fc([null, null, null]) : fc([0, 0, 0]) }); await a.go();
-    assert.match(await a.text('#summary'), /Highest known rain chance 0%[\s\S]*No forecast for 2 of 11 points/);
+    assert.match(await a.text('#answer'), /No forecast for 2 of 11 points[\s\S]*at least 0%/);
     return a;
   },
   async 'old forecast'() {
@@ -110,7 +110,7 @@ const cases = {
   async 'newest radar image is clear'() {
     const a = await open({ frame: t => t.includes('16:48') ? blank : frame }); await a.go();
     assert.match(await a.text('#radar-warn'), /can mean no rain or no data/);
-    assert.match(await a.text('#radar-note'), /empty frame/);
+    assert.match(await a.text('#radar-time'), /Empty image/);
     return a;
   },
   async 'radar feed frozen'() {
@@ -163,16 +163,15 @@ Object.assign(cases, {
     const a = await open(); await a.go();
     a.S.caps = more();
     await a.page.clock.setSystemTime(NOW + 6 * 6e4); await a.page.clock.runFor(16000);
-    await a.page.locator('#radar-time', { hasText: '12:54' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#radar-note', { hasText: '12:54' }).waitFor({ timeout: 10000 });
     assert.equal(await a.page.evaluate(() => [...document.querySelectorAll('.radar-img')].filter(i => +i.style.opacity > 0).length), 1);
     return a;
   },
   async 'a rough location does not hide rain ahead'() {
     const a = await open({ gps: { latitude: 18.2, longitude: -66.3, accuracy: 15000 }, nws: () => fc([90, 5, 5, 5]) }); await a.go();
-    const head = await a.text('#summary');
     await a.page.click('#follow');
-    await a.page.locator('#follow-note', { hasText: 'only accurate to 15 km' }).waitFor({ timeout: 10000 });
-    assert.equal(await a.text('#summary'), head);
+    await a.page.locator('#meet', { hasText: 'only accurate to 15 km' }).waitFor({ timeout: 10000 });
+    assert.match(await a.text('#answer'), /Can’t tell[\s\S]*up to 90%/);
     assert.equal(await a.page.locator('#stops .passed').count(), 0);
     await a.page.click('#here-btn');
     await a.page.locator('#here-body', { hasText: 'too rough' }).waitFor({ timeout: 10000 });
@@ -205,10 +204,10 @@ Object.assign(cases, {
   async 'a moving car is followed without a tap, and again after a reload'() {
     const a = await open({ gps: at(900) }); await a.go(); await moving(a, way(905)); await a.ctx.setGeolocation(at(905));
     await a.page.clock.runFor(61000);
-    await a.page.locator('#next', { hasText: /Next: .*\d+% rain/ }).waitFor({ timeout: 10000 });
+    await a.page.locator('#trail', { hasText: 'to go' }).waitFor({ timeout: 10000 });
     assert.equal(await a.page.locator('#stops .passed').first().isVisible(), false);
     await a.page.reload();
-    await a.page.locator('#leave', { hasText: 'to go' }).waitFor({ timeout: 15000 });
+    await a.page.locator('#trail', { hasText: 'to go' }).waitFor({ timeout: 15000 });
     await a.page.click('#follow'); await moving(a, way(915)); await a.ctx.setGeolocation(at(915)); await a.page.clock.runFor(61000);
     assert.match(await a.text('#leave'), /^now/); // Stop means stop
     return a;
@@ -233,6 +232,7 @@ Object.assign(cases, {
     await a.page.evaluate(() => { document.querySelector('main').scrollTop = 0; });
     const seen = async id => { const b = await a.page.locator(id).boundingBox(); return b && b.y >= 0 && b.y + b.height <= 361; };
     assert.ok(await seen('#play'), 'radar controls off screen');
+    assert.ok(await a.page.evaluate(() => { const b = [...document.querySelector('main').children].filter(e => e.id !== 'map-area' && e.offsetHeight).map(e => [e.offsetTop, e.scrollHeight]); return b.every(([y, h], i) => !i || b[i - 1][0] + b[i - 1][1] <= y + 1); }), 'panels overlap');
     await a.page.locator('#stops li').last().scrollIntoViewIfNeeded();
     assert.ok(await seen('#stops li:last-child'), 'last stop unreachable');
     assert.ok(await seen('#play'), 'map scrolled away');
@@ -243,7 +243,7 @@ Object.assign(cases, {
     const b = await a.page.locator('#scrub').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
     const cdp = await a.ctx.newCDPSession(a.page), touch = (type, dy) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: y - dy }] });
     await touch('touchStart', 0); for (let d = 10; d < 200; d += 15) await touch('touchMove', d); await touch('touchEnd');
-    assert.match(await a.page.locator('#radar-note').textContent(), /^Latest/);
+    assert.match(await a.page.locator('#radar-time').textContent(), /^Latest/);
     return a;
   },
   async 'overlapping pins show the wettest'() {
@@ -260,7 +260,7 @@ Object.assign(cases, {
   async 'the newest radar image does not wait for the old ones'() {
     let free; const held = new Promise(r => { free = r; });
     const a = await open({ frame: t => t.includes('16:48') ? frame : held.then(() => frame) });
-    await a.page.locator('#radar-note', { hasText: 'Latest' }).waitFor({ timeout: 6000 });
+    await a.page.locator('#radar-time', { hasText: 'Latest' }).waitFor({ timeout: 6000 });
     free(); return a;
   },
   async 'a refresh reuses loaded radar images'() {
@@ -269,7 +269,7 @@ Object.assign(cases, {
     a.S.caps = caps.replaceAll('2026-12-28T16:48:55.000Z', '2026-12-28T16:48:55.000Z,2026-12-28T16:50:55.000Z');
     await a.page.waitForFunction(() => +document.querySelector('#scrub').max > 5);
     const n = maps(); await a.page.click('#refresh');
-    await a.page.locator('#radar-time', { hasText: '12:50' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#radar-note', { hasText: '12:50' }).waitFor({ timeout: 10000 });
     await a.page.waitForTimeout(500);
     assert.ok(maps() - n <= 2, `${maps() - n} images for one new frame`);
     return a;
@@ -315,13 +315,13 @@ Object.assign(cases, {
     await a.page.clock.runFor(61000); await a.page.waitForTimeout(500);
     assert.equal(await a.text('#follow'), 'Follow drive');
     await a.page.click('#follow');
-    await a.page.locator('#follow-note', { hasText: 'the other way' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#meet', { hasText: 'the other way' }).waitFor({ timeout: 10000 });
     assert.equal(await a.page.locator('#stops .passed').count(), 0);
     return a;
   },
   async 'following on the mainland says there is no radar, without a flood'() {
     const a = await open({ gps: { latitude: 28.5, longitude: -81.4, accuracy: 10 } });
-    await a.page.locator('#radar-note', { hasText: 'Latest' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#radar-time', { hasText: 'Latest' }).waitFor({ timeout: 10000 });
     await a.page.click('#follow');
     await a.page.locator('#radar-time', { hasText: 'No radar here' }).waitFor({ timeout: 10000 });
     const n = a.seen.length;
@@ -332,7 +332,7 @@ Object.assign(cases, {
   async 'follow restarts cleanly after a rough fix'() {
     const a = await open({ gps: { ...at(900), accuracy: 5000 } }); await a.go();
     await a.page.click('#follow');
-    await a.page.locator('#follow-note', { hasText: 'only accurate' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#meet', { hasText: 'only accurate' }).waitFor({ timeout: 10000 });
     await a.page.click('#follow'); await a.page.click('#later');
     await a.page.click('#follow');
     assert.equal(await a.page.locator('#map-later').isVisible(), false);
@@ -340,8 +340,9 @@ Object.assign(cases, {
   },
   async 'a passed pin never hides one ahead; Stop outlives a reload'() {
     const a = await open({ gps: at(900), nws: i => i <= 3 ? fc([95, 95, 95]) : fc([45, 45, 45]) }); await a.go();
-    await a.page.click('#follow'); await a.page.locator('#next').waitFor();
-    for (let i = 0; i < 4; i++) { await a.page.click('.leaflet-control-zoom-out'); await a.page.waitForTimeout(350); }
+    await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+    const m = await a.page.locator('#map').boundingBox(); await a.page.mouse.move(m.x + m.width / 2, m.y + m.height / 2);
+    for (let i = 0; i < 4; i++) { await a.page.mouse.wheel(0, 240); await a.page.waitForTimeout(350); }
     await a.page.clock.runFor(1000);
     const shown = await a.page.evaluate(() => [...document.querySelectorAll('.pin:not(.covered) .pop')].map(e => e.classList.contains('passed')));
     assert.ok(shown.includes(false), 'only passed pins visible');
@@ -353,7 +354,7 @@ Object.assign(cases, {
 });
 
 /** Radar images of blobs drifting at a known speed, in map metres per minute. */
-function drifting(vx, vy) {
+function drifting(vx, vy, big = false) {
   const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
   const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ c >>> 8; return ~c >>> 0; };
   const chunk = (type, d) => { const o = Buffer.alloc(d.length + 12); o.writeUInt32BE(d.length); o.write(type, 4); d.copy(o, 8); o.writeUInt32BE(crc(o.subarray(4, -4)), d.length + 8); return o; };
@@ -361,7 +362,7 @@ function drifting(vx, vy) {
   return (time, q) => {
     const [x1, y1, x2, y2] = q.get('bbox').split(',').map(Number), w = +q.get('width'), h = +q.get('height'), min = (Date.parse(time) - NOW) / 6e4;
     const raw = Buffer.alloc((w * 4 + 1) * h), sx = (x2 - x1) / w, cx = -7.35e6 + vx * min, cy = 2.05e6 + vy * min;
-    for (const [bx, by, rad] of blobs) {
+    for (const [bx, by, rad] of big ? [[0, 0, 60000]] : blobs) {
       const px = (cx + bx - x1) / sx, py = (y2 - cy - by) / sx, k = rad / sx;
       for (let y = Math.max(0, Math.ceil(py - k)); y < Math.min(h, py + k); y++) for (let x = Math.max(0, Math.ceil(px - k)); x < Math.min(w, px + k); x++) {
         if ((x - px) ** 2 + (y - py) ** 2 < k * k) raw.writeUInt32BE(0x00c800ff, y * (w * 4 + 1) + 1 + x * 4);
@@ -381,7 +382,7 @@ Object.assign(cases, {
     assert.ok(scale);
     const max = await a.page.locator('#scrub').getAttribute('max');
     await a.page.locator('#scrub').fill(max);
-    assert.match(await a.text('#radar-note'), /^Estimate, in 2 h$/);
+    assert.match(await a.text('#radar-time'), /^In 2 h$/);
     assert.match(await a.text('#key-note'), /New showers can still form/);
     const seen = await visible(a); assert.equal(seen.length, 1); assert.ok(seen[0].o < now.o, 'not fainter');
     // Image width is a known number of map metres, so pixels convert back to speed.
@@ -389,14 +390,14 @@ Object.assign(cases, {
     const m = (box[2] - box[0]) / now.width, vx = (seen[0].x - now.x) * m / 120, vy = -(seen[0].y - now.y) * m / 120;
     assert.ok(Math.abs(vx - 600) < 60 && Math.abs(vy - 300) < 60, `moved ${vx | 0}, ${vy | 0}`);
     await a.page.clock.runFor(21000);
-    assert.match(await a.text('#radar-note'), /^Latest/);
+    assert.match(await a.text('#radar-time'), /^Latest/);
     const [back] = await visible(a); assert.ok(Math.abs(back.x - now.x) < 1, 'image did not move back');
     // Play: only now and the future, ending on now.
     await a.page.click('#play');
     const notes = new Set();
-    for (let i = 0; i < 40; i++) { await a.page.clock.runFor(500); notes.add((await a.text('#radar-note')).split(',')[0]); }
-    assert.deepEqual([...notes].sort(), ['Estimate', 'Latest']);
-    assert.match(await a.text('#radar-note'), /^Latest/);
+    for (let i = 0; i < 40; i++) { await a.page.clock.runFor(500); notes.add((await a.text('#radar-time')).split(' ')[0]); }
+    assert.deepEqual([...notes].sort(), ['In', 'Latest']);
+    assert.match(await a.text('#radar-time'), /^Latest/);
     return a;
   },
   async 'no look-ahead when radar cannot support one, and it says why'() {
@@ -411,11 +412,11 @@ Object.assign(cases, {
     const a = await open({ frame: drifting(600, 0) }); await lookReady(a);
     const now = await a.page.evaluate(() => +document.querySelector('#scrub').value);
     await a.page.locator('#scrub').fill(String(now + 6));
-    const before = await a.text('#radar-time');
+    const before = await a.text('#radar-note');
     a.S.caps = caps.replaceAll('2026-12-28T16:48:55.000Z', '2026-12-28T16:48:55.000Z,2026-12-28T16:50:55.000Z');
     await a.page.evaluate(() => window.dispatchEvent(new Event('online')));
-    await a.page.waitForFunction(b => document.querySelector('#radar-time').textContent !== b, before);
-    assert.match(before, /1:48/); assert.match(await a.text('#radar-time'), /1:50/);
+    await a.page.waitForFunction(b => document.querySelector('#radar-note').textContent !== b, before);
+    assert.match(before, /1:48/); assert.match(await a.text('#radar-note'), /1:50/);
     assert.match(await a.text('#radar-note'), /^Estimate/);
     return a;
   },
@@ -424,7 +425,7 @@ Object.assign(cases, {
 Object.assign(cases, {
   async 'the look-ahead shows the car where it will be, and agrees with the picture'() {
     const a = await open({ gps: at(900), frame: drifting(600, 300) }); await a.go();
-    await a.page.click('#follow'); await a.page.locator('#next').waitFor(); await lookReady(a);
+    await a.page.click('#follow'); await a.page.locator('#trail').waitFor(); await lookReady(a);
     await a.page.waitForTimeout(500);
     const view = () => a.page.evaluate(() => document.querySelector('.leaflet-map-pane').style.transform + document.querySelectorAll('.leaflet-tile')[0]?.src);
     const before = await view(), now = +await a.page.locator('#scrub').inputValue();
@@ -443,7 +444,7 @@ Object.assign(cases, {
       if (/rain/.test(r.text)) { rain++; assert.ok(r.far, `${r.text} but none in the picture`); } else { dry++; assert.ok(!r.near, `${r.text} but the picture has rain there`); }
     }
     assert.ok(/^You, 1:/.test(go[1]) && /^Arrived/.test(go[5]), go.join(' | '));
-    assert.match(await a.text('#meet'), /^Radar estimate: (you meet rain about|rain near you now|none seen)/);
+    assert.match(await a.text('#answer'), /Rain (in about|near you)|Radar estimate shows none/);
     await a.page.clock.runFor(21000); await a.page.waitForTimeout(300);
     assert.equal(await a.page.locator('.ghost').count(), 0);
     assert.equal(await view(), before, 'map did not go back');
@@ -451,11 +452,12 @@ Object.assign(cases, {
   },
   async 'no car in the look-ahead when we cannot place it'() {
     const a = await open({ gps: { latitude: 18.35, longitude: -65.7, accuracy: 10 }, frame: drifting(600, 300) }); await a.go(); await lookReady(a);
-    await a.page.click('#follow'); await a.page.locator('#follow-note', { hasText: 'off this route' }).waitFor({ timeout: 10000 });
+    await a.page.click('#follow'); await a.page.locator('#meet', { hasText: 'off this route' }).waitFor({ timeout: 10000 });
     await a.page.locator('#scrub').fill('22');
     assert.match(await a.text('#radar-note'), /^Estimate/);
     assert.equal(await a.page.locator('.ghost').count(), 0);
-    assert.equal(await a.page.locator('#meet').isVisible(), false);
+    assert.match(await a.text('#answer'), /Can’t tell[\s\S]*It may be raining/);
+    assert.ok(await a.page.locator('#replan').isVisible());
     return a;
   },
 });
@@ -464,11 +466,11 @@ Object.assign(cases, {
 Object.assign(cases, {
   async 'look-ahead ends when radar goes old without signal'() {
     const a = await open({ frame: drifting(600, 300) }); await a.go(); await lookReady(a);
-    await a.page.locator('#meet', { hasText: 'Radar estimate' }).waitFor();
+    await a.page.locator('#meet', { hasText: 'Radar' }).waitFor();
     await a.page.locator('#scrub').fill('22');
     a.S.caps = null; await a.page.clock.setSystemTime(NOW + 15 * 6e4); await a.page.clock.runFor(16000);
     assert.equal(await a.page.locator('#scrub.ahead').count(), 0);
-    assert.equal(await a.page.locator('#meet').isVisible(), false);
+    assert.match(await a.text('#meet'), /Radar is old[\s\S]*may be raining/);
     assert.equal(await a.page.locator('.ghost').count(), 0);
     assert.match(await a.text('#radar-warn'), /Old radar/);
     return a;
@@ -477,16 +479,16 @@ Object.assign(cases, {
     const a = await open({ frame: drifting(600, 300) }); await a.go(); await lookReady(a);
     for (let i = 0; i < 5; i++) await a.page.click('#later');
     assert.match(await a.text('#leave'), /^2:00/);
-    assert.match(await a.text('#meet'), /It cannot see past 2:48/);
+    assert.match(await a.text('#meet'), /cannot see past (2:48|that)/);
     for (let i = 0; i < 6; i++) await a.page.click('#later');
-    assert.equal(await a.page.locator('#meet').isVisible(), false);
+    assert.match(await a.text('#meet'), /only looks two hours ahead/);
     assert.match(await a.text('#meta'), /stops before you leave/);
     return a;
   },
   async 'arrived: never "none seen" for a drive that is over'() {
     const a = await open({ gps: at(osrm.routes[0].geometry.coordinates.length - 1), frame: drifting(600, 300) }); await a.go(); await lookReady(a);
-    await a.page.click('#follow'); await a.page.locator('#leave', { hasText: /^0 min/ }).waitFor();
-    assert.doesNotMatch(await a.page.locator('#meet').textContent(), /none seen/);
+    await a.page.click('#follow'); await a.page.locator('#trail', { hasText: /^\d min/ }).waitFor();
+    assert.doesNotMatch(await a.page.locator('#meet').textContent(), /shows none/);
     return a;
   },
   async 'the car marker follows a new departure and stays gone after Cancel'() {
@@ -511,19 +513,107 @@ Object.assign(cases, {
   },
 });
 
+Object.assign(cases, {
+  async 'tapping + twice in the same place moves the time twice'() {
+    const a = await open(); await a.go(); await lookReady(a);
+    await a.page.locator('#later').scrollIntoViewIfNeeded();
+    const b = await a.page.locator('#later').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+    await a.page.touchscreen.tap(x, y); await a.page.touchscreen.tap(x, y);
+    assert.match(await a.text('#leave'), /^1:15/);
+    return a;
+  },
+  async 'lost signal for minutes: the answer says so, with no stale time to go'() {
+    const a = await open({ gps: at(900) }); await a.go();
+    await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+    await a.page.clock.setSystemTime(Date.now() + 2e7); await a.page.clock.runFor(16000);
+    await a.page.locator('#answer.bad', { hasText: 'Can’t tell if rain is ahead' }).waitFor({ timeout: 10000 });
+    assert.match(await a.text('#meet'), /Lost your location[\s\S]*may be raining/);
+    assert.equal(await a.page.locator('#trail').isVisible(), false);
+    return a;
+  },
+});
+
+// Found by review of the redesign: the answer must never sound dry while something is wrong.
+Object.assign(cases, {
+  async 'one rough fix keeps the rain warning; a minute of them says cannot tell'() {
+    const a = await open({ gps: at(900), nws: () => fc([3, 3, 3]), frame: drifting(600, 300) }); await a.go(); await lookReady(a);
+    await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+    const before = await a.text('#summary');
+    await a.ctx.setGeolocation({ ...at(900), accuracy: 400 }); await a.page.waitForTimeout(500);
+    assert.equal((await a.text('#summary')).replace(/\d+/, ''), before.replace(/\d+/, ''));
+    await a.page.clock.runFor(70000);
+    await a.ctx.setGeolocation({ ...at(901), accuracy: 400 }); await a.page.waitForTimeout(500);
+    assert.match(await a.text('#answer'), /Can’t tell if rain is ahead[\s\S]*may be raining/);
+    assert.equal(await a.page.locator('#trail').isVisible(), false);
+    return a;
+  },
+  async 'rain over the car counts even when its movement is unclear'() {
+    const a = await open({ gps: at(900), nws: () => fc([3, 3, 3]), frame: (t, q) => t.includes('16:48') ? drifting(0, 0, true)(t, q) : drifting(1e5, 7e4 * (+t.slice(14, 16) % 3))(t, q) }); await a.go();
+    await a.page.locator('#key-note', { hasText: 'unclear' }).waitFor({ timeout: 15000 });
+    await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+    assert.match(await a.text('#answer'), /^Rain near you now[\s\S]*cannot say for how long/);
+    return a;
+  },
+  async 'radar trouble is said in the answer itself'() {
+    const cases = [[{ caps: null }, /did not load/], [{ frame: t => t.includes('16:48') ? blank : frame }, /is empty/], [{ frame: t => t.includes('16:48') ? null : frame }, /is missing/]];
+    for (const [o, say] of cases) {
+      const a = await open({ nws: () => fc([0, 0, 0]), ...o }); await a.go();
+      await a.page.locator('#answer.bad #meet', { hasText: say }).waitFor({ timeout: 25000 });
+      assert.match(await a.text('#meet'), /It may be raining/); await a.close();
+    }
+    const a = await open({ nws: () => fc([0, 0, 0]) }); await a.go();
+    a.S.caps = null; await a.page.clock.setSystemTime(NOW + 17 * 6e4); await a.page.clock.runFor(16000);
+    assert.match(await a.text('#answer'), /Radar is old[\s\S]*may be raining/);
+    return a;
+  },
+  async 'following without any location never passes for an answer'() {
+    const a = await open({ gps: at(900), nws: () => fc([3, 3, 3]) }); await a.go();
+    await a.page.evaluate(() => { navigator.geolocation.watchPosition = () => 1; });
+    await a.page.click('#follow');
+    assert.match(await a.text('#answer'), /^Finding you/);
+    await a.page.clock.runFor(46000);
+    assert.match(await a.text('#answer'), /Can’t tell[\s\S]*Still looking for your location/);
+    return a;
+  },
+  async 'large text and wide screens keep everything reachable'() {
+    const a = await open({ gps: at(900) }); await a.go();
+    await a.page.addStyleTag({ content: '#answer * { font-size: 40px !important; }' });
+    await a.page.setViewportSize({ width: 320, height: 640 }); await a.page.waitForTimeout(400);
+    assert.equal(await a.page.evaluate(() => getComputedStyle(document.querySelector('#answer')).position), 'static');
+    await a.page.locator('#follow').scrollIntoViewIfNeeded(); await a.page.click('#follow', { timeout: 5000 });
+    await a.page.setViewportSize({ width: 1100, height: 800 }); await a.page.click('#here-btn'); await a.page.waitForTimeout(400);
+    await a.page.locator('#refresh').scrollIntoViewIfNeeded(); await a.page.click('#refresh', { timeout: 5000 });
+    return a;
+  },
+  async 'Weather here speaks only once it has the forecast'() {
+    let free; const held = new Promise(r => { free = r; });
+    const a = await open({ gps: at(900), nws: () => fc([60, 60, 60]) }); await a.go();
+    await a.page.evaluate(() => { window.said = []; speechSynthesis.speak = u => window.said.push(u.text); localStorage.removeItem('route-rain:forecasts'); });
+    await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+    a.S.nws = () => held.then(() => fc([60, 60, 60]));
+    await a.page.click('#here-btn'); await a.page.waitForTimeout(600);
+    await a.ctx.setGeolocation(at(1000)); await a.page.waitForTimeout(600);
+    free();
+    await a.page.waitForFunction(() => window.said.length, null, { timeout: 15000 });
+    const said = await a.page.evaluate(() => window.said);
+    assert.equal(said.length, 1); assert.match(said[0], /60% chance/);
+    return a;
+  },
+});
+
 // From a real screenshot: at 2:46 PM the phone showed 1:44 radar, tomorrow's 10% and a 2:29 location.
 Object.assign(cases, {
   async 'radar rests on the newest image and returns to it'() {
     const a = await open(); await a.go();
-    assert.match(await a.text('#radar-note'), /^Latest/);
+    assert.match(await a.text('#radar-time'), /^Latest/);
     await a.page.locator('#scrub').fill('0');
-    assert.match(await a.text('#radar-note'), /^Past/);
+    assert.match(await a.text('#radar-time'), /^Past/);
     await a.page.clock.runFor(21000);
-    assert.match(await a.text('#radar-note'), /^Latest/);
+    assert.match(await a.text('#radar-time'), /^Latest/);
     await a.page.click('#play'); await a.page.clock.runFor(1500);
-    assert.match(await a.text('#radar-note'), /^Estimate, in \d+ min/);
+    assert.match(await a.text('#radar-time'), /^In \d+ min/);
     await a.page.clock.runFor(20000);
-    assert.match(await a.text('#radar-note'), /^Latest/);
+    assert.match(await a.text('#radar-time'), /^Latest/);
     assert.equal(await a.page.locator('#play.playing').count(), 0);
     return a;
   },
@@ -608,16 +698,16 @@ Object.assign(cases, {
   async 'follow drive: times move with the car, off route and lost signal are said'() {
     const a = await open({ gps, nws: () => fc([10, 20, 30, 40]) }); await a.go();
     await a.page.click('#follow');
-    await a.page.locator('#leave', { hasText: 'to go' }).waitFor({ timeout: 15000 });
-    const togo = await a.text('#leave'), passed = await a.page.locator('#stops .passed').count();
+    await a.page.locator('#trail', { hasText: 'to go' }).waitFor({ timeout: 15000 });
+    const togo = await a.text('#trail'), passed = await a.page.locator('#stops .passed').count();
     assert.ok(passed > 1 && passed < 10, `${passed} passed`);
     assert.equal(await a.page.locator('#pick-time').isVisible(), false);
     const c = osrm.routes[0].geometry.coordinates[1500];
     await a.ctx.setGeolocation({ latitude: c[1], longitude: c[0], accuracy: 12 });
-    await a.page.waitForFunction(t => document.querySelector('#leave').textContent !== t, togo);
+    await a.page.waitForFunction(t => document.querySelector('#trail').textContent !== t, togo);
     assert.ok(await a.page.locator('#stops .passed').count() > passed);
     await a.ctx.setGeolocation({ latitude: 18.45, longitude: -66.7, accuracy: 12 });
-    await a.page.locator('#follow-note', { hasText: 'off this route' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#meet', { hasText: 'off this route' }).waitFor({ timeout: 10000 });
     await a.page.clock.setSystemTime(Date.now() + 9e9); await a.page.clock.runFor(16000);
     assert.match(await a.text('#follow-note'), /Lost your location/);
     await a.page.click('#follow');
