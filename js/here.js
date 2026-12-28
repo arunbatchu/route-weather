@@ -1,5 +1,5 @@
 import { LIMITS, MIN } from './config.js';
-import { rainAt, nextHours, whyStale, ago, clock, moment, metres } from './lib.js';
+import { rainAt, nextHours, whyStale, ago, clock, moment, metres, rainWord } from './lib.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
 
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
@@ -112,7 +112,7 @@ export class Here {
       return { bad: true, text: `Radar shows ${r.echo ? '' : 'no '}rain where you were, not where you are now (${when}).` };
     }
     return r.echo
-      ? { text: `Radar shows rain over or beside you (${when}).` }
+      ? { text: `Radar shows ${rainWord(r.echo).toLowerCase()} over or beside you (${when}).` }
       : { text: `Radar shows no rain over you (${when}). It can miss light or low showers.` };
   }
 

@@ -57,7 +57,7 @@ const cases = {
   async 'normal route with the recorded San Juan forecast'() {
     const a = await open(); await a.go();
     assert.equal(await a.page.locator('#stops li').count(), 11);
-    assert.match(await a.text('#summary'), /^Rain at the start now/);
+    assert.match(await a.text('#summary'), /^(Light |Moderate |Heavy )?[Rr]ain at the start now/);
     assert.equal(await a.page.locator('#stops .missing').count(), 0);
     assert.match(await a.text('#radar-note'), /12:48\sPM/);
     assert.equal(await a.page.locator('#radar-warn').isVisible(), false);
@@ -81,7 +81,7 @@ const cases = {
   },
   async 'NWS completely down'() {
     const a = await open({ points: null }); await a.go();
-    assert.match(await a.text('#summary'), /(Can’t tell if rain is ahead|^Rain (at|about))[\s\S]*No forecast for any point[\s\S]*may be raining/);
+    assert.match(await a.text('#summary'), /(Can’t tell if rain is ahead|[Rr]ain (at|about|possible))[\s\S]*No forecast for any point[\s\S]*may be raining/);
     assert.equal(await a.page.locator('#stops .missing').count(), 11);
     assert.doesNotMatch(await a.text('#stops'), /\d%/);
     return a;
@@ -354,7 +354,7 @@ Object.assign(cases, {
 });
 
 /** Radar images of blobs drifting at a known speed, in map metres per minute. */
-function drifting(vx, vy, big = false) {
+function drifting(vx, vy, big = false, colour = 0x00c800ff) {
   const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
   const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ c >>> 8; return ~c >>> 0; };
   const chunk = (type, d) => { const o = Buffer.alloc(d.length + 12); o.writeUInt32BE(d.length); o.write(type, 4); d.copy(o, 8); o.writeUInt32BE(crc(o.subarray(4, -4)), d.length + 8); return o; };
@@ -365,7 +365,7 @@ function drifting(vx, vy, big = false) {
     for (const [bx, by, rad] of big ? [[0, 0, 60000]] : blobs) {
       const px = (cx + bx - x1) / sx, py = (y2 - cy - by) / sx, k = rad / sx;
       for (let y = Math.max(0, Math.ceil(py - k)); y < Math.min(h, py + k); y++) for (let x = Math.max(0, Math.ceil(px - k)); x < Math.min(w, px + k); x++) {
-        if ((x - px) ** 2 + (y - py) ** 2 < k * k) raw.writeUInt32BE(0x00c800ff, y * (w * 4 + 1) + 1 + x * 4);
+        if ((x - px) ** 2 + (y - py) ** 2 < k * k) raw.writeUInt32BE(colour, y * (w * 4 + 1) + 1 + x * 4);
       }
     }
     const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 6;
@@ -444,7 +444,7 @@ Object.assign(cases, {
       if (/rain/.test(r.text)) { rain++; assert.ok(r.far, `${r.text} but none in the picture`); } else { dry++; assert.ok(!r.near, `${r.text} but the picture has rain there`); }
     }
     assert.ok(/^You, 1:/.test(go[1]) && /^Arrived/.test(go[5]), go.join(' | '));
-    assert.match(await a.text('#answer'), /Rain (in about|near you)|Radar estimate shows none/);
+    assert.match(await a.text('#answer'), /[Rr]ain (possible )?(in about|near you)|Radar estimate shows none/);
     await a.page.clock.runFor(21000); await a.page.waitForTimeout(300);
     assert.equal(await a.page.locator('.ghost').count(), 0);
     assert.equal(await view(), before, 'map did not go back');
@@ -551,7 +551,7 @@ Object.assign(cases, {
     const a = await open({ gps: at(900), nws: () => fc([3, 3, 3]), frame: (t, q) => t.includes('16:48') ? drifting(0, 0, true)(t, q) : drifting(1e5, 7e4 * (+t.slice(14, 16) % 3))(t, q) }); await a.go();
     await a.page.locator('#key-note', { hasText: 'unclear' }).waitFor({ timeout: 15000 });
     await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
-    assert.match(await a.text('#answer'), /^Rain near you now[\s\S]*cannot say for how long/);
+    assert.match(await a.text('#answer'), /^Light rain near you now[\s\S]*cannot say for how long/);
     return a;
   },
   async 'radar trouble is said in the answer itself'() {
@@ -598,6 +598,28 @@ Object.assign(cases, {
     const said = await a.page.evaluate(() => window.said);
     assert.equal(said.length, 1); assert.match(said[0], /60% chance/);
     return a;
+  },
+});
+
+Object.assign(cases, {
+  async 'strength: said for now, only "possible" for later, never "light" ahead'() {
+    const words = { '0x00c800ff': /^Light rain near you now/, '0x0a730cff': /^Moderate rain near you now/, '0xffce00ff': /^Heavy rain near you now/, '0x808080ff': /^Rain near you now/ };
+    for (const [c, say] of Object.entries(words)) {
+      const a = await open({ gps: at(900), frame: drifting(0, 0, true, +c) }); await a.go();
+      await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+      await a.page.locator('#summary', { hasText: say }).waitFor({ timeout: 10000 }); await a.close();
+    }
+    for (const [c, ok] of [[0xffce00ff, /^Heavy rain possible (in about|about)|^Rain (in about|about)[\s\S]*(May be heavy|Forecast)/], [0x00c800ff, /^Rain (in about|about)/]]) {
+      const a = await open({ gps: at(0), frame: drifting(600, 300, false, c) }); await a.go(); await lookReady(a);
+      for (const i of [300, 600, 900, 1200, 1500]) {
+        await a.ctx.setGeolocation(at(i)); if (i === 300) await a.page.click('#follow');
+        await a.page.waitForTimeout(400); const t = await a.text('#answer');
+        if (!/now/.test(t.split('\n')[0]) && /^[^\n]*ain/.test(t) && !/chance/.test(t.split('\n')[0])) assert.match(t, ok);
+        assert.doesNotMatch(t, /[Ll]ight rain (in|about|possible)/);
+      }
+      await a.close();
+    }
+    return { errors: [], close() {} };
   },
 });
 

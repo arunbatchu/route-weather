@@ -1,5 +1,5 @@
-import { CONFIG, MIN, HOUR } from './config.js';
-import { samplePoints, vertexTimes, positionAt, progress, turn, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
+import { CONFIG, LIMITS, MIN, HOUR } from './config.js';
+import { samplePoints, vertexTimes, positionAt, rainWord, HEAVY, progress, turn, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
 import { get, pool, store } from './net.js';
 import { Radar } from './radar.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
@@ -327,7 +327,7 @@ function lookAhead(t) {
   const sec = (t - start) / 1000, [lat, lon] = positionAt(trip.line, trip.times, sec);
   const rain = radar.expect(lat, lon, t);
   const where = sec < 0 ? 'Not left yet' : sec >= trip.duration ? 'Arrived' : `You, ${clock(t, CONFIG.homeTz)}`;
-  ghost.setLatLng([lat, lon]).setIcon(L.divIcon({ className: 'ghost', html: el('span', '', `${where}${rain ? ' · rain' : rain === null ? ' · rain unknown' : ''}`).outerHTML })).addTo(routeLayer);
+  ghost.setLatLng([lat, lon]).setIcon(L.divIcon({ className: 'ghost', html: el('span', '', `${where}${rain ? ` · rain${rain === HEAVY && t - Date.now() <= LIMITS.heavyLater ? ', maybe heavy' : ''}` : rain === null ? ' · rain unknown' : ''}`).outerHTML })).addTo(routeLayer);
   if (!state.looking) {
     // Following is zoomed in on the car now; the car later would be off the screen.
     state.looking = { center: map.getCenter(), zoom: map.getZoom(), moved: false };
@@ -345,13 +345,14 @@ function radarAhead(now) {
   const arrive = start + trip.duration * 1000, end = Math.min(arrive, until), first = Math.max(now, start);
   const look = t => radar.expect(...positionAt(trip.line, trip.times, (t - start) / 1000), t);
   const spells = [];
-  if (first > arrive - 3 * MIN) return { arriving: true, spells: look(first) ? [{ from: first, to: first }] : spells };
+  if (first > arrive - 3 * MIN) return { arriving: true, spells: look(first) ? [{ from: first, to: first, now: first === now && look(first) }] : spells };
   if (first > end) return null; // leaves after the estimate stops
   let unknown = false;
   for (let t = first; t <= end; t += MIN) {
     const rain = look(t), last = spells.at(-1);
     if (rain && last && t - last.to <= 5 * MIN) last.to = t; // a gap this short is not worth a mention
-    else if (rain) spells.push({ from: t, to: t });
+    else if (rain) spells.push({ from: t, to: t, now: t === now && rain });
+    if (rain === HEAVY && t - now <= LIMITS.heavyLater) spells.at(-1).heavy ??= t;
     if (rain === null) unknown = true;
   }
   return { spells, unknown, end, limited: end < arrive };
@@ -385,13 +386,15 @@ function answer({ now, s, times, at, notes, driving, trail }) {
     head = 'Can’t tell if rain is ahead';
     detail = `${$('follow-note').textContent} It may be raining.${s.max ? ` Forecast along this route: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.` : ''}`;
   } else if (one) {
-    const mins = Math.round((one.from - now) / MIN);
-    head = mins < 1 ? (driving || !trip.from ? 'Rain near you now' : 'Rain at the start now')
-      : driving ? `Rain in about ${mins > 10 ? Math.round(mins / 5) * 5 : mins} min` : `Rain about ${clk(one.from)}`;
+    const mins = Math.round((one.from - now) / MIN), heavy = one.heavy ?? two?.heavy;
+    // Ahead of time only "heavy" is worth saying, as a possibility: light rain can turn heavy on the way.
+    const early = heavy && heavy - one.from <= 5 * MIN && heavy - now <= LIMITS.heavySoon, soon = early ? 'Heavy rain possible' : 'Rain';
+    head = mins < 1 ? `${rainWord(one.now)} ${driving || !trip.from ? 'near you' : 'at the start'} now`
+      : driving ? `${soon} in about ${mins > 10 ? Math.round(mins / 5) * 5 : mins} min` : `${soon} about ${clk(one.from)}`;
     if (!m.arriving) {
       // Say how far this looked: silence must never cover road that was not checked.
       detail = `Radar estimate${one.to + 5 * MIN >= m.end ? (m.limited ? `, still raining at ${clk(m.end)}` : ', for the rest of the way') : one.to - one.from >= 5 * MIN ? `, until about ${clk(one.to)}` : ', briefly'}`
-        + `${two ? `, then again about ${clk(two.from)}` : ''}.${m.limited ? ` It cannot see past ${clk(m.end)}.` : ''}${m.unknown ? ' It cannot see part of your drive.' : ''}`;
+        + `${two ? `, then again about ${clk(two.from)}` : ''}.${heavy && !(mins < 1 ? one.now === HEAVY : early) ? ` May be heavy about ${clk(heavy)}.` : ''}${m.limited ? ` It cannot see past ${clk(m.end)}.` : ''}${m.unknown ? ' It cannot see part of your drive.' : ''}`;
     }
     if (s.max) detail += ` Forecast: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.`;
   } else {
@@ -404,7 +407,7 @@ function answer({ now, s, times, at, notes, driving, trail }) {
     }
     if (sky.rain) {
       if (s.max) sky.text += ` Forecast: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.`;
-      head = driving || !trip.from ? 'Rain near you now' : 'Rain at the start now';
+      head = `${rainWord(sky.rain)} ${driving || !trip.from ? 'near you' : 'at the start'} now`;
     }
     if (sky.text) detail = sky.text;
   }

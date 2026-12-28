@@ -18,6 +18,8 @@ export const MIN = 60e3, HOUR = 3600e3;
 export const LIMITS = {
   radarStale: 10 * MIN,       // frames normally arrive every ~2 min, ~3 min late
   lookAhead: 120 * MIN,       // about 2 in 3 right at 2 h (see README); do not extend untested
+  heavySoon: 30 * MIN,        // heavy rain moved ahead was heavy 44% of the time at 30 min, 30% at 1 h
+  heavyLater: 60 * MIN,
   forecastIssued: 12 * HOUR,  // NWS has not updated the forecast in this long
   forecastFetched: 1 * HOUR,  // this phone has not managed to re-check in this long
   cacheKeep: 24 * HOUR,

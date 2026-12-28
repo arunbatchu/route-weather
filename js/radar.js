@@ -1,5 +1,5 @@
 import { CONFIG, LIMITS, MIN } from './config.js';
-import { radarTimes, chooseFrames, isBlank, rainGrid, rainMotion, rainLater, merc, ago, clock } from './lib.js';
+import { radarTimes, chooseFrames, isBlank, strongest, rainGrid, rainMotion, rainLater, merc, ago, clock } from './lib.js';
 import { get, pool } from './net.js';
 import { handleOnly } from './touch.js';
 
@@ -207,7 +207,7 @@ export class Radar {
     const bmp = await createImageBitmap(f.blob);
     const c = new OffscreenCanvas(5, 5), g = c.getContext('2d');
     g.drawImage(bmp, 2 - Math.floor((x - x1) / (x2 - x1) * bmp.width), 2 - Math.floor((y2 - y) / (y2 - y1) * bmp.height));
-    return { time: f.time, echo: !isBlank(g.getImageData(0, 0, 5, 5).data) };
+    return { time: f.time, echo: strongest(g.getImageData(0, 0, 5, 5).data) };
   }
 
   /** Rain near a spot in the newest image, not an estimate. */
@@ -229,7 +229,7 @@ export class Radar {
     return null;
   }
 
-  /** Estimated rain near a spot at a time up to two hours ahead: true, false, or null for unknown. */
+  /** Estimated rain strength near a spot at a time up to two hours ahead: 0 none, null unknown. */
   expect(lat, lon, t) {
     const f = this.frames.at(-1), min = f && (t - Date.parse(f.time)) / MIN;
     if (this.until === null || t > this.until) return null;

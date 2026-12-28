@@ -185,17 +185,50 @@ export function isBlank(rgba) {
   return true;
 }
 
+export const LIGHT = 2, MODERATE = 3, HEAVY = 4;
+/**
+ * Rain strength from a NOAA radar colour: 0 none, 1 rain of unknown strength, then as above.
+ * Read off the numbered legend and checked against measured values (README). Moderate starts at
+ * 28 dBZ and heavy at 35: about 2.5 and 7.6 mm an hour in tropical rain.
+ */
+export function strength(r, g, b, a) {
+  if (!a) return 0;
+  if ((r >= 0x80 && b < 0x40) || (b >= 0xe0) || (r >= 0x50 && !g && b >= 0xc0)) return HEAVY; // yellow, red, pink, purple
+  if (b < 0x20 && g <= 0x95 && g > r) return MODERATE; // dark green to olive
+  if (r < 0x60 && g > r && Math.max(g, b) >= 0x90) return LIGHT; // blue, teal, bright green
+  return 1; // a colour we do not know is never called light
+}
+
+/** For rain seen in the newest image, never for an estimate. */
+export const rainWord = s => ({ [LIGHT]: 'Light rain', [MODERATE]: 'Moderate rain', [HEAVY]: 'Heavy rain' })[s] || 'Rain';
+
+/** The strongest in an image, by the same rule as `rainLater`. */
+export function strongest(rgba) {
+  let top = 0, odd = false;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const k = strength(rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+    if (k === 1) odd = true;
+    if (k > top) top = k;
+  }
+  return odd && top === LIGHT ? 1 : top;
+}
+
 /** How much of each `cell`-pixel square of an image has echo, 0 to 1, read from a few pixels. */
 export function rainGrid(rgba, width, height, cell) {
-  const w = Math.floor(width / cell), h = Math.floor(height / cell), v = new Float32Array(w * h);
+  const w = Math.floor(width / cell), h = Math.floor(height / cell), v = new Float32Array(w * h), k = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let n = 0;
+    let n = 0, top = 0, odd = false;
     for (const a of [.2, .5, .8]) for (const b of [.2, .5, .8]) {
-      if (rgba[(Math.floor((y + a) * cell) * width + Math.floor((x + b) * cell)) * 4 + 3]) n++;
+      const i = (Math.floor((y + a) * cell) * width + Math.floor((x + b) * cell)) * 4;
+      const s = strength(rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+      if (s) n++;
+      if (s === 1) odd = true;
+      if (s > top) top = s;
     }
     v[y * w + x] = n / 9;
+    k[y * w + x] = odd && top === LIGHT ? 1 : top;
   }
-  return { w, h, v };
+  return { w, h, v, k };
 }
 
 function blur({ w, h, v }) {
@@ -258,13 +291,18 @@ export function rainMotion(frames, reach) {
 
 /**
  * Will there be rain within a cell of (x, y), `min` minutes on? Looks up where that air is now.
- * null where the answer would come from beyond the edge of the image.
+ * Answers with the strongest there (0 for none), or null where it would come from beyond the edge of the image.
  */
-export function rainLater({ w, h, v }, { vx, vy }, x, y, min) {
+export function rainLater({ w, h, k }, { vx, vy }, x, y, min) {
   const X = Math.floor(x - vx * min), Y = Math.floor(y - vy * min);
   if (X < 1 || Y < 1 || X >= w - 1 || Y >= h - 1) return null;
-  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) if (v[(Y + j) * w + X + i] > 0) return true;
-  return false;
+  let top = 0, odd = false;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const s = k[(Y + j) * w + X + i];
+    if (s === 1) odd = true;
+    if (s > top) top = s;
+  }
+  return odd && top === LIGHT ? 1 : top;
 }
 
 export function coverage(points, [w, s, e, n]) {

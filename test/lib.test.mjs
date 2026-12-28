@@ -107,11 +107,11 @@ test('offline cache is named after its contents (run `npm run stamp`)', () => {
 test('the car is placed on the route, and rain is looked up where it comes from', () => {
   const line = [[18, -66], [18, -65], [19, -65]], times = [0, 100, 300];
   assert.deepEqual([-5, 50, 200, 999].map(s => lib.positionAt(line, times, s)), [[18, -66], [18, -65.5], [18.5, -65], [19, -65]]);
-  const g = { w: 40, h: 40, v: new Float32Array(1600) }; g.v[20 * 40 + 10] = 1; // rain at (10, 20)
+  const g = { w: 40, h: 40, k: new Uint8Array(1600) }; g.k[20 * 40 + 10] = lib.HEAVY; // rain at (10, 20)
   const m = { vx: .5, vy: -.25 }; // right and up
-  assert.equal(lib.rainLater(g, m, 10.5, 20.5, 0), true);
-  assert.equal(lib.rainLater(g, m, 20.5, 15.5, 20), true);
-  assert.equal(lib.rainLater(g, m, 16.5, 20.5, 20), false);
+  assert.equal(lib.rainLater(g, m, 10.5, 20.5, 0), lib.HEAVY);
+  assert.equal(lib.rainLater(g, m, 20.5, 15.5, 20), lib.HEAVY);
+  assert.equal(lib.rainLater(g, m, 16.5, 20.5, 20), 0);
   assert.equal(lib.rainLater(g, m, 3, 20, 20), null); // would come from off the image
 });
 
@@ -161,4 +161,23 @@ test('rain movement: right direction, and refused when there is none to see', ()
   assert.match(lib.rainMotion([at(0, 0, 0)], 3).why, /not enough/);
   let s = 1; const noise = () => ({ w: W, h: H, v: Float32Array.from({ length: W * H }, () => (s = s * 16807 % 2147483647) % 10 < 2 ? 1 : 0) });
   assert.match(lib.rainMotion([0, 12, 24, 36].map(m => ({ t: T0 + m * 6e4, grid: noise() })), 3).why, /unclear/);
+});
+
+test('radar colours: heavy is never called light, on the legend and as measured', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { legend, measured } = JSON.parse(await readFile(new URL('./fixtures/radar-colours.json', import.meta.url)));
+  const of = hex => lib.strength(...hex.match(/../g).map(x => parseInt(x, 16)), 255);
+  for (const [dbz, hex] of legend) {
+    if (dbz >= 36) assert.equal(of(hex), lib.HEAVY, `${dbz} #${hex}`);
+    else if (dbz >= 29 && dbz < 33.5) assert.equal(of(hex), lib.MODERATE, `${dbz} #${hex}`);
+    else if (dbz >= 8 && dbz < 25) assert.equal(of(hex), lib.LIGHT, `${dbz} #${hex}`);
+  }
+  for (const [dbz, hex] of measured) {
+    if (dbz >= 37) assert.equal(of(hex), lib.HEAVY, `measured ${dbz} #${hex}`);
+    if (dbz >= 30) assert.ok(of(hex) >= lib.MODERATE, `measured ${dbz} #${hex}`);
+    if (dbz < 26) assert.ok(of(hex) <= lib.LIGHT, `measured ${dbz} #${hex}`);
+  }
+  assert.equal(lib.strength(0, 0, 0, 0), 0);
+  assert.equal(lib.strength(128, 128, 128, 255), 1); // unknown colour: rain, strength not claimed
+  assert.equal(lib.rainWord(1), 'Rain');
 });
