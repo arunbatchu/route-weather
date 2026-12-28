@@ -60,7 +60,7 @@ export class Radar {
     } catch {
       if (run === this.run) this.failed = true;
     } finally {
-      if (run === this.run) { this.loading = false; this.label(); }
+      if (run === this.run) { this.loading = false; this.label(); this.onupdate?.(); }
     }
   }
 
@@ -76,6 +76,7 @@ export class Radar {
       });
       const blob = await get(`${CONFIG.radar}?${q}`, { as: 'blob', cache: 'default', tries: 2 });
       if (!blob.type.startsWith('image/')) throw new Error('Not an image');
+      f.blob = blob;
       const bmp = await createImageBitmap(blob);
       const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(bmp, 0, 0);
@@ -95,7 +96,26 @@ export class Radar {
     this.label();
   }
 
-  toggle() { this.playing ? this.pause() : this.play(); }
+  covers(lat, lon) {
+    const b = this.box;
+    return !!b && this.covered && lon > b[0] && lon < b[2] && lat > b[1] && lat < b[3];
+  }
+
+  /** Newest frame at one spot, give or take 1 km. null when that frame is not usable. */
+  async sample(lat, lon) {
+    if (!this.covers(lat, lon)) return { outside: true };
+    if (!this.frames.length && this.loading) return { loading: true };
+    const f = this.frames.at(-1);
+    if (!f?.blob || f.state === 'failed') return null;
+    if (f.state === 'blank') return { time: f.time, blank: true };
+    const [w, s, e, n] = this.box, [x1, y1] = merc(w, s), [x2, y2] = merc(e, n), [x, y] = merc(lon, lat);
+    const bmp = await createImageBitmap(f.blob);
+    const c = new OffscreenCanvas(5, 5), g = c.getContext('2d');
+    g.drawImage(bmp, 2 - Math.floor((x - x1) / (x2 - x1) * bmp.width), 2 - Math.floor((y2 - y) / (y2 - y1) * bmp.height));
+    return { time: f.time, echo: !isBlank(g.getImageData(0, 0, 5, 5).data) };
+  }
+
+  toggle() {this.playing ? this.pause() : this.play(); }
   pause() { this.playing = false; clearTimeout(this.timer); this.button(); }
   play() {
     if (this.frames.length < 2) return;
@@ -120,7 +140,7 @@ export class Radar {
     let w = '';
     if (!this.covered) {
       time.textContent = 'No radar here'; note.textContent = '';
-      w = 'This route is outside the Caribbean radar layer. Rain there is not shown.';
+      w = 'This area is outside the Caribbean radar layer. Rain there is not shown.';
     } else if (!f) {
       time.textContent = this.loading ? 'Loading radar…' : 'No radar'; note.textContent = '';
       if (!this.loading) w = 'Radar did not load. The map cannot show whether it is raining.';

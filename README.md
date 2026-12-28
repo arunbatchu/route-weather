@@ -31,6 +31,15 @@ npm run test:browser   # Pixel-size browser, breaking one service at a time (nee
 Limits are in `js/config.js`: radar is old after 10 minutes, a forecast after 12 hours since
 NWS issued it or 1 hour since this phone last checked it.
 
+## Your location
+
+Used only after a tap on **Weather here**, **Follow drive** or **Use my location**.
+Following works while the app is on screen (it keeps the screen on) and nothing is shared
+with other people. The phone keeps the last route, including its starting point.
+
+After changing any app file run `npm run stamp`, or installed phones keep the old version.
+`npm test` fails if you forget.
+
 ## Services
 
 All are free and shared; each address is in `js/config.js`.
@@ -45,6 +54,7 @@ All are free and shared; each address is in `js/config.js`.
 - **Radar: NOAA MRMS**, layer `carib_bref_qcd`, 10–25°N, 60–90°W. Mainland routes get forecasts but no radar.
 
 What you type goes to Nominatim, the route's ends to OSRM, and points along it to NWS.
+Your coordinates go to OSRM and NWS when you use your location, and map tiles show OpenStreetMap the area you view.
 The app itself keeps the last route and forecasts on the phone only.
 
 Leaflet 1.9.4 is bundled under its BSD licence (`vendor/leaflet/LICENSE`).

@@ -23,8 +23,11 @@ p { margin: 0; }
 .fine a { color: inherit; }
 
 header { background: var(--bar); color: #fff; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; z-index: 2; }
-form { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
+form { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 12px; align-items: center; }
 form input { min-height: 48px; width: 100%; min-width: 0; padding: 0 12px; border: 0; border-radius: 10px; background: #fff; color: #13212c; }
+#to { grid-column: 2 / -1; }
+#use-here, #clear { background: none; border-color: #ffffff66; color: #fff; padding: 0 12px; }
+#clear { grid-column: 1 / -1; }
 form input::placeholder { color: #6b7a86; }
 #go { grid-column: 1 / -1; background: #ffd35c; color: #2b2100; border: 0; font-weight: 700; }
 #go:disabled { opacity: .65; }
@@ -35,7 +38,12 @@ form input::placeholder { color: #6b7a86; }
 
 main { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
 #map-area { position: relative; height: 44dvh; min-height: 250px; }
-#map { position: absolute; inset: 0 0 56px; background: #dfe6ea; }
+#map { position: absolute; z-index: 0; inset: 0 0 56px; background: #dfe6ea; }
+#map-tools { position: absolute; z-index: 1; top: 10px; left: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+#map-tools button { padding: 0 14px; font-weight: 600; box-shadow: 0 1px 5px #0006; }
+#map-tools button[aria-pressed=true] { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+#map-tools button:disabled { color: var(--soft); }
+.leaflet-touch .leaflet-bar a, .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; font-size: 22px; }
 .radar-img { image-rendering: pixelated; }
 #radar { position: absolute; inset: auto 0 0; height: 56px; display: flex; align-items: center; gap: 10px; padding: 4px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
 #play { width: 48px; flex: none; padding: 0; display: grid; place-items: center; }
@@ -52,6 +60,15 @@ input[type=range] { flex: 1; min-width: 0; height: 48px; margin: 0; accent-color
 /* Colours read off the NOAA legend, about 5 to 70 dBZ */
 #key i { width: 56px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, #6b7db0, #415f9f, #5ab4cc, #33d566, #0a8f12, #06570a, #ffe100, #ffa000, #f00000, #a00000, #ff9dff, #8a00ff); }
 
+#here { margin: 10px 12px 4px; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+#here-body { display: grid; gap: 4px; margin-bottom: 10px; }
+#here-body strong { font-size: 20px; line-height: 1.25; }
+#here-body .why { color: var(--gap); font-weight: 600; }
+#here .row button { flex: 1; }
+#follow-note { margin: 10px 12px 0; border-radius: 10px; }
+#reroute { width: 100%; margin-top: 12px; }
+#stops .passed { opacity: .5; }
+.pin .passed { opacity: .45; }
 #trip { padding: 4px 12px 0; }
 #places { display: grid; gap: 4px; margin-top: 16px; }
 #places select { width: 100%; min-height: 48px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 0 8px; text-overflow: ellipsis; }
@@ -88,9 +105,9 @@ footer { padding: 16px 12px 24px; }
 .leaflet-control-attribution { font-size: 11px; }
 
 @media (min-width: 800px) {
-  main { display: grid; grid-template-columns: 1fr 400px; grid-template-rows: auto auto auto 1fr; overflow: hidden; }
-  #map-area { height: auto; grid-row: 1 / 4; }
+  main { display: grid; grid-template-columns: 1fr 400px; overflow: hidden; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; }
   main > :not(#map-area) { grid-column: 2; }
-  #map-area { grid-row: 1 / -1; }
+  #radar-warn { grid-row: 1; } #key { grid-row: 2; } #here { grid-row: 3; } #follow-note { grid-row: 4; } #trip { grid-row: 5; } footer { grid-row: 6; }
+  #map-area { height: auto; grid-row: 1 / -1; }
   #trip { overflow-y: auto; }
 }

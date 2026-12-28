@@ -27,7 +27,7 @@ const fc = (pops, updated = NOW - 36e5) => ({ properties: { updateTime: new Date
 
 const browser = await chromium.launch();
 async function open(o = {}, opts = {}) {
-  const ctx = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce', serviceWorkers: opts.sw ? 'allow' : 'block' });
+  const ctx = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce', serviceWorkers: opts.sw ? 'allow' : 'block', ...(o.gps && { geolocation: o.gps, permissions: ['geolocation'] }) });
   const page = await ctx.newPage(), seen = [], errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.clock.install({ time: o.now ?? NOW });
@@ -127,7 +127,7 @@ const cases = {
   async 'reopened offline later: saved forecast shown as old, app still loads'() {
     const a = await open({ nws: () => fc(Array(30).fill(25)) }, { sw: true }); await a.go();
     await a.page.evaluate(() => navigator.serviceWorker.ready);
-    await a.page.waitForFunction(async () => (await caches.keys()).length > 0 && !!(await (await caches.open('route-rain-v1')).match('js/app.js')));
+    await a.page.waitForFunction(async () => (await caches.keys()).length > 0 && !!(await caches.match('js/app.js')));
     a.S.caps = null; a.S.points = null; a.S.nws = () => null; a.S.frame = () => null;
     await a.page.clock.setSystemTime(NOW + 3 * 36e5);
     await a.ctx.setOffline(true);
@@ -138,6 +138,71 @@ const cases = {
     return a;
   },
 };
+
+const byCaguas = osrm.routes[0].geometry.coordinates[900], gps = { latitude: byCaguas[1], longitude: byCaguas[0], accuracy: 12 };
+Object.assign(cases, {
+  async 'weather here: forecast, radar overhead, next hours'() {
+    const a = await open({ gps, nws: () => fc([35, 45, null, 65]) });
+    await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: '35%' }).waitFor({ timeout: 15000 });
+    await a.page.locator('#here-body', { hasText: 'Radar shows' }).waitFor({ timeout: 15000 });
+    assert.match(await a.text('#here-body'), /35% chance of rain this hour[\s\S]*Next: 1 PM 45% · 2 PM \? · 3 PM 65%[\s\S]*accurate to 10 m/);
+    assert.equal(await a.page.locator('#trip').isVisible(), false);
+    assert.equal(await a.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    return a;
+  },
+  async 'weather here: everything down never sounds dry'() {
+    const a = await open({ gps, points: null, caps: null });
+    await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: 'did not load' }).waitFor({ timeout: 20000 });
+    await a.page.locator('#here-body', { hasText: 'unknown' }).waitFor({ timeout: 20000 });
+    assert.match(await a.text('#here-body'), /may be raining/);
+    assert.doesNotMatch(await a.text('#here-body'), /\d%/);
+    return a;
+  },
+  async 'location refused'() {
+    const a = await open();
+    await a.page.click('#here-btn');
+    await a.page.locator('#error').waitFor({ timeout: 15000 });
+    assert.match(await a.text('#error'), /Location is blocked/);
+    return a;
+  },
+  async 'route from my location, then clear it and zoom'() {
+    const a = await open({ gps });
+    await a.page.fill('#to', 'Ponce'); await a.page.click('#go');
+    await a.page.locator('#stops .pop.ok').first().waitFor({ timeout: 20000 });
+    const u = a.seen.find(x => x.host.startsWith('router'));
+    assert.ok(u.pathname.includes(`${gps.longitude},${gps.latitude}`), u.pathname);
+    assert.equal(a.seen.filter(x => x.host.startsWith('nominatim')).length, 1);
+    assert.match(await a.text('#route-name'), /My location, .* → Ponce/);
+    await a.page.click('#edit'); await a.page.click('#clear');
+    assert.equal(await a.page.locator('#trip').isVisible(), false);
+    assert.equal(await a.page.locator('.pin').count(), 0);
+    await a.page.click('.leaflet-control-zoom-in');
+    assert.equal(await a.page.evaluate(() => localStorage.trip), 'null');
+    return a;
+  },
+  async 'follow drive: times move with the car, off route and lost signal are said'() {
+    const a = await open({ gps, nws: () => fc([10, 20, 30, 40]) }); await a.go();
+    await a.page.click('#follow');
+    await a.page.locator('#leave', { hasText: 'to go' }).waitFor({ timeout: 15000 });
+    const togo = await a.text('#leave'), passed = await a.page.locator('#stops .passed').count();
+    assert.ok(passed > 1 && passed < 10, `${passed} passed`);
+    assert.equal(await a.page.locator('#pick-time').isVisible(), false);
+    const c = osrm.routes[0].geometry.coordinates[1500];
+    await a.ctx.setGeolocation({ latitude: c[1], longitude: c[0], accuracy: 12 });
+    await a.page.waitForFunction(t => document.querySelector('#leave').textContent !== t, togo);
+    assert.ok(await a.page.locator('#stops .passed').count() > passed);
+    await a.ctx.setGeolocation({ latitude: 18.45, longitude: -66.7, accuracy: 12 });
+    await a.page.locator('#follow-note', { hasText: 'off this route' }).waitFor({ timeout: 10000 });
+    await a.page.clock.setSystemTime(Date.now() + 9e9); await a.page.clock.runFor(16000);
+    assert.match(await a.text('#follow-note'), /Lost your location/);
+    await a.page.click('#follow');
+    assert.equal(await a.page.locator('#follow-note').isVisible(), false);
+    assert.equal(await a.page.locator('#pick-time').isVisible(), true);
+    return a;
+  },
+});
 
 let failed = 0;
 const jobs = Object.entries(cases);

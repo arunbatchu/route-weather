@@ -1,0 +1,121 @@
+import { LIMITS, MIN } from './config.js';
+import { rainAt, nextHours, ago, clock, metres } from './lib.js';
+import { cachedEntry, fetchEntry } from './forecast.js';
+
+const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
+
+const toFix = ({ coords: c, timestamp }) => ({
+  lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, at: timestamp,
+  heading: c.speed > 3 && Number.isFinite(c.heading) ? Math.round(c.heading) % 360 : null, // only trustworthy when moving
+});
+const toError = e => Object.assign(new Error(e.code === 1
+  ? 'Location is blocked for this app. Allow it in Chrome’s site settings, then try again.'
+  : 'Your phone could not find its location. Try again, or type a place.'), { denied: e.code === 1 });
+
+/** One GPS fix. Only ever called from a tap. */
+export function locate() {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error('This browser cannot share your location.'));
+    navigator.geolocation.getCurrentPosition(p => ok(toFix(p)), e => no(toError(e)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 15000 });
+  });
+}
+
+/** Live position until the returned function is called. */
+export function watch(onFix, onError) {
+  const id = navigator.geolocation?.watchPosition(p => onFix(toFix(p)), e => onError(toError(e)), { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  return () => navigator.geolocation?.clearWatch(id);
+}
+
+export const accuracyText = m => m >= 1000 ? `${Math.round(m / 1000)} km` : `${Math.max(5, Math.round(m / 5) * 5)} m`;
+
+/** The "Weather here" card: this hour's forecast plus what radar shows overhead. */
+export class Here {
+  constructor(map, radar, ui) {
+    Object.assign(this, { map, radar, ui, spot: null, entry: null, run: 0 });
+    this.dot = L.layerGroup().addTo(map);
+    ui.close.onclick = () => this.close();
+    ui.speak.hidden = !('speechSynthesis' in window);
+    ui.speak.onclick = () => {
+      speechSynthesis.cancel();
+      speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(this.spoken), { lang: 'en-US' }));
+    };
+  }
+
+  /** While following a drive: keep the card on the car, refetching every couple of miles. */
+  move(spot) {
+    this.mark(spot);
+    if (!this.spot) return;
+    this.spot = spot;
+    if (metres([this.base.lon, this.base.lat], [spot.lon, spot.lat]) > 3000) this.open(spot); else this.render();
+  }
+
+  mark(spot, lost = false) {
+    const at = [spot.lat, spot.lon], color = lost ? '#75808a' : '#1a73e8';
+    this.dot.clearLayers();
+    L.circle(at, { radius: spot.accuracy, color, weight: 1, fillOpacity: .12, interactive: false }).addTo(this.dot);
+    L.circleMarker(at, { radius: 8, color: '#fff', weight: 3, fillColor: color, fillOpacity: 1, interactive: false }).addTo(this.dot);
+  }
+
+  async open(spot) {
+    this.spot = this.base = spot;
+    this.mark(spot);
+    this.entry = cachedEntry(spot);
+    this.ui.card.hidden = false;
+    this.render();
+    await this.refresh();
+  }
+
+  close() {
+    this.spot = null; this.ui.card.hidden = true;
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+  }
+
+  async refresh() {
+    const base = this.base;
+    if (!this.spot) return;
+    this.tried = Date.now();
+    const entry = await fetchEntry(base, this.entry);
+    if (this.spot && base === this.base) { this.entry = entry; await this.render(); }
+  }
+
+  /** Called every few seconds while the page is open. */
+  tick() {
+    if (!this.spot) return;
+    if (Date.now() - this.tried > (this.entry.error ? 2 : 20) * MIN) this.refresh(); else this.render();
+  }
+
+  async radarLine(now) {
+    const r = await this.radar.sample(this.spot.lat, this.spot.lon);
+    if (!r) return { bad: true, text: 'Radar did not load, so it may be raining.' };
+    if (r.loading) return { text: 'Checking radar…' };
+    if (r.outside) return { bad: true, text: 'Radar does not cover this spot.' };
+    const t = Date.parse(r.time), when = `${clock(t, this.entry.grid?.tz)}, ${ago(now - t)}`;
+    if (now - t > LIMITS.radarStale) return { bad: true, text: `Radar is old (${when}), so it cannot say if it is raining now.` };
+    if (r.blank) return { bad: true, text: 'The radar image is empty, so it may be raining.' };
+    return r.echo
+      ? { text: `Radar shows rain over or beside you (${when}).` }
+      : { text: `Radar shows no rain over you (${when}). It can miss light or low showers.` };
+  }
+
+  async render() {
+    const run = ++this.run, now = Date.now(), { spot, entry } = this;
+    const radar = await this.radarLine(now);
+    if (run !== this.run || !this.spot) return; // a newer render has started, or the card was closed
+    const r = rainAt(entry, now, now);
+    const head = r.kind === 'loading' ? 'Getting the forecast…' : r.pop === null ? 'Rain chance unknown right now' : `${r.pop}% chance of rain this hour`;
+    const sky = [r.text, r.temp].filter(Boolean).join(', ');
+    const next = nextHours(entry, now, 3);
+    const old = now - spot.at > 5 * MIN;
+    const where = `${old ? 'Where you were' : 'Your location'} at ${clock(spot.at, entry.grid?.tz)}, accurate to ${accuracyText(spot.accuracy)}.`;
+    this.ui.body.replaceChildren(
+      el('strong', '', head),
+      ...(sky ? [el('p', '', sky)] : []),
+      ...(r.why ? [el('p', 'why', `${r.why}.`)] : []),
+      el('p', radar.bad ? 'why' : '', radar.text),
+      ...(next.length ? [el('p', '', `Next: ${next.map(h => `${clock(h.s, entry.grid?.tz).replace(':00', '')} ${h.pop === null ? '?' : `${h.pop}%`}`).join(' · ')}`)] : []),
+      el('p', old || spot.accuracy > 1000 ? 'why' : 'fine', where + (old ? ' Tap Weather here to update.' : '')),
+    );
+    this.spoken = [head, sky.replace(/°F/, ' degrees'), r.why, radar.text.replace(/[()]/g, ', '),
+      next.length && `Next hours: ${next.map(h => h.pop === null ? 'unknown' : `${h.pop} percent`).join(', ')}`].filter(Boolean).join('. ');
+  }
+}

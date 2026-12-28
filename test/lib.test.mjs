@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as lib from '../js/lib.js';
+import { stamp } from './stamp.mjs';
 
 const read = f => readFileSync(new URL(`fixtures/${f}`, import.meta.url), 'utf8');
 const H = 3600e3, T0 = Date.parse('2026-12-28T16:00:00Z');
@@ -97,4 +98,20 @@ test('departure steps: 0 is now, the rest are clock quarter hours', () => {
 test('radar coverage of a route', () => {
   const box = [-90, 10, -60, 25], sj = { lat: 18.4, lon: -66.1 }, mn = { lat: 45, lon: -93.5 };
   assert.deepEqual([lib.coverage([sj], box), lib.coverage([mn], box), lib.coverage([sj, mn], box)], ['all', 'none', 'part']);
+});
+
+test('offline cache is named after its contents (run `npm run stamp`)', () => {
+  const s = stamp(); assert.equal(s.current, s.name);
+});
+
+test('progress along the real route', () => {
+  const r = JSON.parse(read('osrm-sanjuan-ponce.json')).routes[0];
+  const line = r.geometry.coordinates.map(([x, y]) => [y, x]), times = lib.vertexTimes(r);
+  assert.equal(times.length, line.length);
+  assert.ok(Math.abs(times.at(-1) - r.duration) <= 1);
+  for (const p of lib.samplePoints(r)) {
+    const g = lib.progress(line, times, p.lat, p.lon);
+    assert.ok(g.off < 5 && Math.abs(g.sec - p.offsetSec) < 5, JSON.stringify([g, p]));
+  }
+  assert.ok(lib.progress(line, times, 18.45, -66.7).off > 20000);
 });

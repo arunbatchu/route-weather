@@ -3,6 +3,29 @@ import { LIMITS, MIN } from './config.js';
 
 /* ---------- route ---------- */
 
+/** Seconds from the start at every vertex. Segment times leave out turn delays, so scale to the full duration. */
+export function vertexTimes(route) {
+  const cum = [0];
+  for (const s of route.legs.flatMap(l => l.annotation.duration)) cum.push(cum.at(-1) + s);
+  const k = cum.at(-1) ? route.duration / cum.at(-1) : 0;
+  return cum.map(t => Math.round(t * k));
+}
+
+/** Where a position falls on the route: seconds from the start, and metres off the line. */
+export function progress(line, times, lat, lon) {
+  let best = { off: Infinity, sec: 0 };
+  const ky = 111195, kx = ky * Math.cos(lat * Math.PI / 180);
+  for (let i = 1; i < line.length; i++) {
+    const ax = (line[i - 1][1] - lon) * kx, ay = (line[i - 1][0] - lat) * ky;
+    const dx = (line[i][1] - line[i - 1][1]) * kx, dy = (line[i][0] - line[i - 1][0]) * ky;
+    const len = dx * dx + dy * dy;
+    const f = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
+    const off = Math.hypot(ax + dx * f, ay + dy * f);
+    if (off < best.off) best = { off, sec: times[i - 1] + (times[i] - times[i - 1]) * f };
+  }
+  return best;
+}
+
 /** Points spaced evenly in driving time, start and destination included. */
 export function samplePoints(route, everySec = 600, maxPoints = 14) {
   const coords = route.geometry.coordinates;
@@ -10,7 +33,6 @@ export function samplePoints(route, everySec = 600, maxPoints = 14) {
   if (coords.length < 2 || seg.length !== coords.length - 1) {
     throw new Error('Route timing does not line up with its shape');
   }
-  // Segment times leave out turn delays; scale so the last point is the full duration.
   const cum = [0];
   for (const s of seg) cum.push(cum.at(-1) + s);
   const raw = cum.at(-1), total = route.duration;
@@ -30,7 +52,7 @@ export function samplePoints(route, everySec = 600, maxPoints = 14) {
   return out;
 }
 
-function metres([x1, y1], [x2, y2]) {
+export function metres([x1, y1], [x2, y2]) {
   const k = Math.PI / 180, dy = (y2 - y1) * k, dx = (x2 - x1) * k * Math.cos((y1 + y2) / 2 * k);
   return Math.hypot(dx, dy) * 6371000;
 }
@@ -73,6 +95,7 @@ export function trimForecast(json) {
         s: Date.parse(h.startTime), e: Date.parse(h.endTime),
         pop: typeof v === 'number' && v >= 0 && v <= 100 ? v : null,
         text: h.shortForecast || '',
+        temp: typeof h.temperature === 'number' ? `${h.temperature}°${h.temperatureUnit || 'F'}` : '',
       };
     }),
   };
@@ -88,13 +111,15 @@ export function rainAt(entry, t, now) {
   if (!fc) return { kind: 'missing', pop: null, why: entry.error || 'No forecast received' };
   const h = fc.periods.find(p => p.s <= t && t < p.e);
   if (!h) return { kind: 'missing', pop: null, why: 'NWS forecast does not cover this hour' };
-  if (h.pop === null) return { kind: 'missing', pop: null, why: 'NWS gave no rain chance for this hour', text: h.text };
-  const res = { kind: 'ok', pop: h.pop, text: h.text };
+  if (h.pop === null) return { kind: 'missing', pop: null, why: 'NWS gave no rain chance for this hour', text: h.text, temp: h.temp };
+  const res = { kind: 'ok', pop: h.pop, text: h.text, temp: h.temp };
   if (!fc.updated) return { ...res, kind: 'stale', why: 'Forecast age unknown' };
   if (now - fc.updated > LIMITS.forecastIssued) return { ...res, kind: 'stale', why: `Forecast issued ${ago(now - fc.updated)}` };
   if (now - entry.fetched > LIMITS.forecastFetched) return { ...res, kind: 'stale', why: `Saved copy, last checked ${ago(now - entry.fetched)}` };
   return res;
 }
+
+export const nextHours = (entry, now, n) => (entry?.forecast?.periods || []).filter(p => p.s > now && p.s <= now + n * 3600e3);
 
 /** Counts for the headline. The headline must never be quieter than the gaps. */
 export function summarize(rains) {

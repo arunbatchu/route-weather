@@ -1,20 +1,25 @@
-import { CONFIG, LIMITS, MIN } from './config.js';
-import { samplePoints, badSnap, hasFerry, orderPlaces, trimForecast, rainAt, summarize, coverage, ago, dur, clock, stepToTime, timeToStep } from './lib.js';
+import { CONFIG, MIN } from './config.js';
+import { samplePoints, vertexTimes, progress, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, stepToTime, timeToStep } from './lib.js';
 import { get, pool, store } from './net.js';
 import { Radar } from './radar.js';
+import { cachedEntry, fetchEntry } from './forecast.js';
+import { Here, locate, watch, accuracyText } from './here.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
 
-const state = { trip: null, departAt: null, job: 0, tried: 0 };
+const state = { trip: null, departAt: null, job: 0, tried: 0, watch: null, fix: null, centered: true, driveStart: null, passedSec: 0, offRoute: false };
 
 /* ---------- map ---------- */
 
 const map = L.map('map', { zoomControl: false, attributionControl: true }).fitBounds(CONFIG.homeView);
 map.attributionControl.setPrefix(false);
 L.tileLayer(CONFIG.tiles, { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+L.control.zoom({ position: 'topright' }).addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
 const radar = new Radar(map, { play: $('play'), scrub: $('scrub'), time: $('radar-time'), note: $('radar-note'), warn: $('radar-warn') });
+const here = new Here(map, radar, { card: $('here'), body: $('here-body'), speak: $('speak'), close: $('here-close') });
+radar.onupdate = () => { if (here.spot) here.render(); };
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('map'));
 
 /* ---------- search and route ---------- */
@@ -42,30 +47,41 @@ async function findPlace(q) {
   return places;
 }
 
-async function findRoute(a, b) {
+/** Your position as a route start. */
+async function herePlace() {
+  const p = await locate();
+  here.mark(p);
+  return [{ ...p, name: 'your location', full: `Your location, accurate to ${accuracyText(p.accuracy)}` }];
+}
+
+async function findRoute(a, b, useHeading = true) {
   let data;
+  // On a divided highway, start on the side the car is actually travelling.
+  const facing = useHeading && a.heading != null ? `&bearings=${a.heading},45;` : '';
   try {
-    data = await get(`${CONFIG.router}${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&annotations=duration&steps=true`,
+    data = await get(`${CONFIG.router}${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&annotations=duration&steps=true${facing}`,
       { cache: 'default', tries: 2, okStatus: [400] });
   } catch { throw new Error('The route service is not answering. Try again in a minute.'); }
+  if (data.code !== 'Ok' && facing) return findRoute(a, b, false);
   if (data.code !== 'Ok' || !data.routes?.length) throw new Error('No driving route between those places.');
   const bad = badSnap(data.waypoints);
   if (bad >= 0) throw new Error(`There is no road route to “${[a, b][bad].name}”. The nearest road the router can use is ${Math.round(data.waypoints[bad].distance / 1000)} km away.`);
   const r = data.routes[0];
   if (r.duration < 60) throw new Error('Those are the same place. Change one of them.');
-  return { line: r.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)]), points: samplePoints(r), duration: r.duration, distance: r.distance, ferry: hasFerry(r) };
+  return { line: r.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)]), times: vertexTimes(r), points: samplePoints(r), duration: r.duration, distance: r.distance, ferry: hasFerry(r) };
 }
 
 function fail(msg) { $('error').textContent = msg || ''; $('error').hidden = !msg; }
 
 async function plan(from, to, picks = [0, 0]) {
   const job = ++state.job;
-  fail(''); $('go').disabled = true; $('go').textContent = 'Finding route…';
+  fail(''); for (const id of ['go', 'reroute']) $(id).disabled = true;
+  $('go').textContent = from ? 'Finding route…' : 'Finding you…';
   try {
-    const a = await findPlace(from), b = await findPlace(to);
+    const a = from ? await findPlace(from) : await herePlace(), b = await findPlace(to);
     const route = await findRoute(a[picks[0]], b[picks[1]]);
     if (job !== state.job) return;
-    const trip = { from, to, options: [a, b], picks, ...route };
+    const trip = { from, to, hereAt: from ? null : a[0].at, options: [a, b], picks, ...route };
     store.set('trip', trip);
     openTrip(trip);
   } catch (e) {
@@ -74,19 +90,28 @@ async function plan(from, to, picks = [0, 0]) {
     editing(true);
     if (state.trip) drawPlaces(); // put the pickers back on the route still shown
   } finally {
-    if (job === state.job) { $('go').disabled = false; $('go').textContent = 'Check route'; }
+    if (job === state.job) idle();
   }
 }
 
+function idle() {
+  for (const id of ['go', 'reroute']) $(id).disabled = false;
+  $('go').textContent = 'Check route';
+}
+
+const startName = trip => trip.from || `My location, ${clock(trip.hereAt, trip.entries?.[0]?.grid?.tz)}`;
+
 function editing(on) {
+  $('clear').hidden = !state.trip;
   $('form').hidden = !on; $('edit').hidden = on || !state.trip;
 }
 
 function openTrip(trip) {
   state.trip = trip;
+  state.driveStart = null; state.passedSec = 0; state.offRoute = false;
   trip.entries = trip.points.map(p => cachedEntry(p));
   $('from').value = trip.from; $('to').value = trip.to;
-  $('route-name').textContent = `${trip.from} → ${trip.to}`;
+  $('route-name').textContent = `${startName(trip)} → ${trip.to}`;
   $('trip').hidden = false;
   editing(false);
   drawPlaces();
@@ -96,19 +121,101 @@ function openTrip(trip) {
   // Radar for the route plus about 70 km: enough to see what is heading for it.
   const p = 0.65;
   radar.setArea([b.getWest() - p, b.getSouth() - p, b.getEast() + p, b.getNorth() + p]);
+  if (state.fix) onFix(state.fix);
   render();
   loadForecasts();
 }
 
-/* ---------- forecast ---------- */
-
-const pointKey = p => `${+p.lat.toFixed(4)},${+p.lon.toFixed(4)}`; // NWS wants 4 decimals, no trailing zeros
-
-function cachedEntry(p) {
-  const grid = (store.get('grids') || {})[pointKey(p)];
-  const hit = grid && (store.get('forecasts') || {})[grid.url];
-  return hit && Date.now() - hit.fetched < LIMITS.cacheKeep ? { ...hit, grid } : { loading: true, grid };
+function closeTrip() {
+  state.job++; idle(); fail('');
+  state.trip = null; state.driveStart = null; state.offRoute = false; state.departAt = null;
+  store.set('trip', null);
+  routeLayer.clearLayers(); pins = [];
+  $('trip').hidden = true; $('from').value = $('to').value = '';
+  editing(true); followNote();
+  if (!state.watch) map.fitBounds(CONFIG.homeView);
+  homeRadar();
 }
+
+const homeRadar = () => radar.setArea([-68.2, 17.2, -64.4, 19.2]);
+
+/** Make sure the radar picture includes a spot, along with the route if there is one. */
+function radarAround({ lat, lon }) {
+  if (radar.covers(lat, lon)) return;
+  const b = L.latLngBounds([[lat - 1, lon - 1], [lat + 1, lon + 1]]);
+  if (state.trip) b.extend(L.latLngBounds(state.trip.line).pad(.2));
+  radar.setArea([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
+}
+
+/* ---------- where I am ---------- */
+
+async function weatherHere() {
+  const b = $('here-btn');
+  b.disabled = true; b.textContent = 'Finding you…'; fail('');
+  try {
+    const spot = state.fix && Date.now() - state.fix.at < 15000 ? state.fix : await locate();
+    radarAround(spot);
+    map.setView([spot.lat, spot.lon], Math.max(map.getZoom(), 11));
+    here.open(spot);
+    $('here').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  } catch (e) { fail(e.message); } finally { b.disabled = false; b.textContent = 'Weather here'; }
+}
+
+let screenLock = null;
+/** Keeps the screen on; the browser stops location updates when it is off. */
+async function keepAwake() {
+  try { if (state.watch) screenLock = await navigator.wakeLock?.request('screen'); } catch { /* battery saver: carry on */ }
+}
+
+function follow(on) {
+  if (state.watch) state.watch();
+  state.watch = null; state.fix = null; state.driveStart = null; state.passedSec = 0; state.offRoute = false; state.lost = '';
+  screenLock?.release().catch(() => {}); screenLock = null;
+  if (on) {
+    state.centered = true; state.departAt = null; state.zoomed = false; state.since = Date.now(); fail('');
+    state.watch = watch(onFix, e => {
+      if (e.denied) { follow(false); fail(e.message); } else followNote();
+    });
+    keepAwake();
+    const t = state.trip; // saved before live tracking existed: fetch its timings
+    if (t && !t.times) plan(t.from, t.to, t.picks);
+  }
+  $('follow').setAttribute('aria-pressed', !!on);
+  $('follow').textContent = on ? 'Stop following' : 'Follow drive';
+  $('recenter').hidden = true;
+  followNote(); render();
+}
+
+function onFix(fix) {
+  state.fix = fix;
+  const trip = state.trip;
+  if (trip?.times) {
+    const p = progress(trip.line, trip.times, fix.lat, fix.lon);
+    state.offRoute = p.off > 400 + fix.accuracy;
+    if (!state.offRoute) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; }
+  }
+  here.move(fix);
+  radarAround(fix);
+  if (state.centered) {
+    map.setView([fix.lat, fix.lon], state.zoomed ? map.getZoom() : Math.max(map.getZoom(), 12), { animate: true });
+    state.zoomed = true;
+  }
+  followNote(); render();
+}
+
+function followNote() {
+  let text = '';
+  if (state.watch) {
+    const quiet = Date.now() - (state.fix?.at ?? state.since);
+    if (quiet > 30000) {
+      text = state.fix ? `Lost your location ${ago(quiet)}. The dot and times may be behind.` : 'Still looking for your location.';
+      if (state.fix) here.mark(state.fix, true);
+    } else if (state.trip && state.offRoute) text = 'You are off this route, so its times are not following you. Tap “New route from where I am”.';
+  }
+  $('follow-note').textContent = text; $('follow-note').hidden = !text;
+}
+
+/* ---------- forecast ---------- */
 
 async function loadForecasts() {
   const trip = state.trip;
@@ -117,24 +224,7 @@ async function loadForecasts() {
   $('refresh').disabled = true; $('refresh').textContent = 'Checking…';
   const hourly = new Map(); // neighbouring points can share a forecast square
   await pool(trip.points.keys(), 6, async i => {
-    const p = trip.points[i], old = trip.entries[i];
-    let grid = old.grid;
-    try {
-      if (!grid) {
-        const { properties: g } = await get(`${CONFIG.nws}/points/${pointKey(p)}`);
-        if (!g?.forecastHourly) throw Object.assign(new Error(), { status: 404 });
-        grid = { url: g.forecastHourly, tz: g.timeZone };
-        store.set('grids', Object.fromEntries([...Object.entries(store.get('grids') || {}).slice(-150), [pointKey(p), grid]]));
-      }
-      if (!hourly.has(grid.url)) hourly.set(grid.url, get(grid.url).then(trimForecast));
-      const forecast = await hourly.get(grid.url), fetched = Date.now();
-      trip.entries[i] = { grid, forecast, fetched };
-      const all = Object.entries(store.get('forecasts') || {}).filter(([k, v]) => k !== grid.url && fetched - v.fetched < LIMITS.cacheKeep).slice(-40);
-      store.set('forecasts', Object.fromEntries([...all, [grid.url, { forecast, fetched }]]));
-    } catch (e) {
-      const error = e.status === 404 ? 'NWS does not forecast this place' : navigator.onLine ? 'NWS did not answer' : 'You are offline';
-      trip.entries[i] = { ...old, grid, loading: false, error }; // keeps any saved forecast, which ages into "stale"
-    }
+    trip.entries[i] = await fetchEntry(trip.points[i], trip.entries[i], hourly);
     if (trip === state.trip) render();
   });
   trip.busy = false;
@@ -185,7 +275,8 @@ function render() {
   if (!trip) return;
   const now = Date.now();
   if (state.departAt !== null && state.departAt <= now) state.departAt = null; // that time has passed: back to "now"
-  const start = state.departAt ?? now;
+  const driving = !!state.watch && state.driveStart !== null;
+  const start = driving ? state.driveStart : state.departAt ?? now;
   const tzAt = i => trip.entries[i].grid?.tz || trip.entries.find(e => e.grid?.tz)?.grid.tz || CONFIG.homeTz;
   const last = trip.points.length - 1;
   const isToday = (t, tz) => new Date(t).toLocaleDateString('en-US', { timeZone: tz }) === new Date(now).toLocaleDateString('en-US', { timeZone: tz });
@@ -194,15 +285,21 @@ function render() {
   const leave = state.departAt === null ? `now, ${at(now, 0, true)}` : at(start, 0, true);
   $('slider').value = timeToStep(state.departAt, now);
   $('slider').setAttribute('aria-valuetext', leave);
-  $('leave').textContent = leave;
-  $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${dur(trip.duration)} · ${Math.round(trip.distance / 1609.34)} mi, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
+  $('pick-time').hidden = driving;
+  document.querySelector('#depart label').textContent = driving ? 'Driving' : 'Leave';
+  $('route-name').textContent = `${startName(trip)} → ${trip.to}`;
+  $('leave').textContent = driving ? `${dur(Math.max(0, trip.duration - state.passedSec))} to go` : leave;
+  $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${driving ? '' : `${dur(trip.duration)} · `}${Math.round(trip.distance / 1609.34)} mi, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
 
   const times = trip.points.map(p => start + p.offsetSec * 1000);
   const rains = trip.entries.map((e, i) => rainAt(e, times[i], now));
-  const nameOf = i => i === 0 ? trip.from : i === last ? trip.to
+  const nameOf = i => i === 0 ? startName(trip) : i === last ? trip.to
     : [trip.points[i].road, `${Math.round(trip.points[i].miles)} mi in`].filter(Boolean).join(', ');
 
+  const passed = i => driving && trip.points[i].offsetSec < state.passedSec - 30;
+
   rains.forEach((r, i) => {
+    $('stops').children[i].classList.toggle('passed', passed(i));
     const [time, mid, chance] = $('stops').children[i].firstChild.children;
     time.textContent = at(times[i], i);
     mid.replaceChildren(nameOf(i));
@@ -213,14 +310,18 @@ function render() {
     chance.setAttribute('aria-label', r.pop === null ? 'Rain chance unknown' : `${r.pop}% chance of rain`);
     const icon = pins[i].getElement();
     icon?.replaceChildren(badge(r));
+    icon?.firstChild.classList.toggle('passed', passed(i));
     icon?.setAttribute('aria-label', `${nameOf(i)}, ${at(times[i], i)}, ${r.pop === null ? 'rain chance unknown' : `${r.pop}% chance of rain`}`);
   });
 
-  const s = summarize(rains), head = el('strong'), notes = [];
+  // Points behind the car no longer matter; keep their numbering.
+  const ahead = rains.map((r, i) => passed(i) ? { kind: 'passed', pop: null } : r);
+  const s = summarize(ahead), head = el('strong'), notes = [];
   if (s.max) head.textContent = `${s.missing || s.loading ? 'Highest known' : 'Highest'} rain chance ${s.max.pop}%, ${s.max.i === 0 ? 'at the start' : s.max.i === last ? 'at the end' : `on ${nameOf(s.max.i)}`}, ${at(times[s.max.i], s.max.i)}`;
   else head.textContent = s.loading ? 'Getting the forecast…' : 'Rain chance unknown for this drive';
   if (s.missing) notes.push(s.missing === s.total ? 'No forecast for any point on this route. It may be raining.' : `No forecast for ${s.missing} of ${s.total} points. It may be raining there.`);
   if (s.stale) notes.push(`${s.stale} of ${s.total} points use an old forecast.`);
+  if (trip.hereAt && !driving && now - trip.hereAt > 10 * MIN) notes.push(`This route starts where you were at ${clock(trip.hereAt, tzAt(0))}.`);
   const cover = coverage(trip.points, CONFIG.radarExtent);
   if (cover === 'part') notes.push('Part of this route is outside the radar layer.');
   $('summary').replaceChildren(head, ...notes.map(n => el('p', 'warn', n)));
@@ -232,6 +333,7 @@ function render() {
     bits.push(issued ? `Forecast issued ${ago(now - issued)}, checked ${ago(now - oldest(e => e.fetched))}.` : `Forecast checked ${ago(now - oldest(e => e.fetched))}.`);
   }
   if (start - now > 15 * MIN) bits.push('Radar shows the past hour, not the time you leave.');
+  if (driving) bits.push('Times ahead assume no traffic. Location only updates while this screen is open.');
   $('meta').textContent = bits.join(' ');
 }
 
@@ -242,7 +344,17 @@ $('form').onsubmit = e => {
   document.activeElement?.blur();
   plan($('from').value.trim(), $('to').value.trim());
 };
-$('edit').onclick = () => { editing(true); $('from').focus(); };
+$('edit').onclick = () => { editing(true); $('to').focus(); };
+$('use-here').onclick = () => {
+  $('from').value = '';
+  if ($('to').value.trim()) $('form').requestSubmit(); else $('to').focus();
+};
+$('clear').onclick = closeTrip;
+$('reroute').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]]);
+$('here-btn').onclick = weatherHere;
+$('follow').onclick = () => follow(!state.watch);
+$('recenter').onclick = () => { state.centered = true; $('recenter').hidden = true; if (state.fix) onFix(state.fix); };
+map.on('dragstart', () => { if (state.watch) { state.centered = false; $('recenter').hidden = false; } });
 const setStep = n => { state.departAt = stepToTime(Math.max(0, Math.min(96, n)), Date.now()); render(); };
 $('slider').oninput = e => setStep(+e.target.value);
 $('earlier').onclick = () => setStep(+$('slider').value - 1);
@@ -253,23 +365,28 @@ let radarTried = Date.now();
 function heartbeat() {
   if (document.hidden) return;
   const now = Date.now();
-  radar.label(); render();
+  radar.label(); followNote(); render(); here.tick();
   if (now - radarTried > 2 * MIN) { radarTried = now; radar.refresh(); }
   const gaps = state.trip?.entries.some(e => e.error);
   if (state.trip && now - state.tried > (gaps ? 2 : 20) * MIN) loadForecasts();
 }
 setInterval(heartbeat, 15000);
-document.addEventListener('visibilitychange', heartbeat);
-addEventListener('online', () => { loadForecasts(); radar.refresh(); });
+document.addEventListener('visibilitychange', () => { heartbeat(); if (!document.hidden) keepAwake(); });
+addEventListener('online', () => { loadForecasts(); here.refresh(); radar.refresh(); });
 
 /* ---------- start ---------- */
 
 const saved = store.get('trip');
 if (saved?.points) openTrip(saved);
-else radar.setArea([-68.2, 17.2, -64.4, 19.2]);
+else homeRadar();
 if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
   const wait = setInterval(() => { if (radar.frames.length > 1) { clearInterval(wait); radar.play(); } }, 500);
   $('play').addEventListener('click', () => clearInterval(wait), { once: true });
   $('scrub').addEventListener('input', () => clearInterval(wait), { once: true });
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // A new version loads whole on the next open; switch at once only if this page just opened.
+  const had = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && performance.now() < 8000 && !state.watch) location.reload(); });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
