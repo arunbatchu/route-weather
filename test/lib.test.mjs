@@ -132,3 +132,22 @@ test('yesterday is named, and miles are read between points', () => {
   const p = [{ offsetSec: 0, miles: 0 }, { offsetSec: 100, miles: 10 }];
   assert.deepEqual([lib.milesAt(p, 0), lib.milesAt(p, 50), lib.milesAt(p, 999)], [0, 5, 10]);
 });
+
+test('rain movement: right direction, and refused when there is none to see', () => {
+  let r0 = 7; const rnd = () => (r0 = r0 * 48271 % 2147483647) / 2147483647; // irregular: a repeating pattern has no single answer
+  const W = 120, H = 90, seeds = Array.from({ length: 40 }, () => [rnd() * 160 - 20, rnd() * 130 - 20, 2 + rnd() * 3]);
+  const at = (min, vx, vy) => {
+    const v = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (seeds.some(([a, b, r]) => (x - a - vx * min) ** 2 + (y - b - vy * min) ** 2 < r * r)) v[y * W + x] = 1;
+    return { t: T0 + min * 6e4, grid: { w: W, h: H, v } };
+  };
+  for (const [vx, vy] of [[-.4, .1], [.25, -.5], [0, 0]]) {
+    const { motion } = lib.rainMotion([0, 6, 12, 18, 24, 30, 36].map(m => at(m, vx, vy)), 3);
+    assert.ok(Math.abs(motion.vx - vx) < .08 && Math.abs(motion.vy - vy) < .08, `${motion.vx}, ${motion.vy}`);
+  }
+  const dry = { w: W, h: H, v: new Float32Array(W * H) };
+  assert.match(lib.rainMotion([0, 12, 24].map(m => ({ t: T0 + m * 6e4, grid: dry })), 3).why, /too little/);
+  assert.match(lib.rainMotion([at(0, 0, 0)], 3).why, /not enough/);
+  let s = 1; const noise = () => ({ w: W, h: H, v: Float32Array.from({ length: W * H }, () => (s = s * 16807 % 2147483647) % 10 < 2 ? 1 : 0) });
+  assert.match(lib.rainMotion([0, 12, 24, 36].map(m => ({ t: T0 + m * 6e4, grid: noise() })), 3).why, /unclear/);
+});

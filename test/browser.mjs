@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { deflateSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 
@@ -42,7 +43,7 @@ async function open(o = {}, opts = {}) {
     if (u.pathname.startsWith('/points/')) return S.points === null || (S.point && !S.point(1)) ? send(null) : send({ properties: { ...point.properties, forecastHourly: S.point ? S.point(+u.pathname.split('/')[2].split(',')[0]) : `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
     if (u.host === 'api.weather.gov') return send(S.nws(+u.pathname.split('/')[3]));
     if (u.searchParams.get('request') === 'GetCapabilities') return send(S.caps);
-    return send(await S.frame(u.searchParams.get('time')));
+    return send(await S.frame(u.searchParams.get('time'), u.searchParams));
   });
   // Retry back-off runs on the fake clock; keep it moving.
   let busy = false; const pump = setInterval(() => { if (!busy) { busy = true; page.clock.runFor(200).catch(() => {}).finally(() => { busy = false; }); } }, 50);
@@ -351,6 +352,75 @@ Object.assign(cases, {
   },
 });
 
+/** Radar images of blobs drifting at a known speed, in map metres per minute. */
+function drifting(vx, vy) {
+  const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
+  const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ c >>> 8; return ~c >>> 0; };
+  const chunk = (type, d) => { const o = Buffer.alloc(d.length + 12); o.writeUInt32BE(d.length); o.write(type, 4); d.copy(o, 8); o.writeUInt32BE(crc(o.subarray(4, -4)), d.length + 8); return o; };
+  const blobs = Array.from({ length: 60 }, (_, i) => [(i * 7919 % 1000 / 1000 - .5) * 9e5, (i * 104729 % 997 / 997 - .5) * 7e5, 6000 + i * 37 % 9 * 1500]);
+  return (time, q) => {
+    const [x1, y1, x2, y2] = q.get('bbox').split(',').map(Number), w = +q.get('width'), h = +q.get('height'), min = (Date.parse(time) - NOW) / 6e4;
+    const raw = Buffer.alloc((w * 4 + 1) * h), sx = (x2 - x1) / w, cx = -7.35e6 + vx * min, cy = 2.05e6 + vy * min;
+    for (const [bx, by, rad] of blobs) {
+      const px = (cx + bx - x1) / sx, py = (y2 - cy - by) / sx, k = rad / sx;
+      for (let y = Math.max(0, Math.ceil(py - k)); y < Math.min(h, py + k); y++) for (let x = Math.max(0, Math.ceil(px - k)); x < Math.min(w, px + k); x++) {
+        if ((x - px) ** 2 + (y - py) ** 2 < k * k) raw.writeUInt32BE(0x00c800ff, y * (w * 4 + 1) + 1 + x * 4);
+      }
+    }
+    const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 6;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+  };
+}
+const visible = a => a.page.evaluate(() => [...document.querySelectorAll('.radar-img')].filter(i => +i.style.opacity > 0).map(i => ({ o: +i.style.opacity, ...i.getBoundingClientRect().toJSON() })));
+const lookReady = a => a.page.locator('#scrub.ahead').waitFor({ timeout: 15000 });
+Object.assign(cases, {
+  async 'play runs forward two hours, moving rain the way it is going'() {
+    const a = await open({ frame: drifting(600, 300) }); await lookReady(a); // 36 km/h east, 18 north
+    const [now] = await visible(a);
+    const scale = await a.page.evaluate(() => document.querySelector('.leaflet-tile')?.getBoundingClientRect().width || 256);
+    assert.ok(scale);
+    const max = await a.page.locator('#scrub').getAttribute('max');
+    await a.page.locator('#scrub').fill(max);
+    assert.match(await a.text('#radar-note'), /^Estimate, in 2 h$/);
+    assert.match(await a.text('#key-note'), /New showers can still form/);
+    const seen = await visible(a); assert.equal(seen.length, 1); assert.ok(seen[0].o < now.o, 'not fainter');
+    // Image width is a known number of map metres, so pixels convert back to speed.
+    const box = a.seen.filter(u => u.searchParams.get('request') === 'GetMap').at(-1).searchParams.get('bbox').split(',').map(Number);
+    const m = (box[2] - box[0]) / now.width, vx = (seen[0].x - now.x) * m / 120, vy = -(seen[0].y - now.y) * m / 120;
+    assert.ok(Math.abs(vx - 600) < 60 && Math.abs(vy - 300) < 60, `moved ${vx | 0}, ${vy | 0}`);
+    await a.page.clock.runFor(21000);
+    assert.match(await a.text('#radar-note'), /^Latest/);
+    const [back] = await visible(a); assert.ok(Math.abs(back.x - now.x) < 1, 'image did not move back');
+    // Play: only now and the future, ending on now.
+    await a.page.click('#play');
+    const notes = new Set();
+    for (let i = 0; i < 40; i++) { await a.page.clock.runFor(500); notes.add((await a.text('#radar-note')).split(',')[0]); }
+    assert.deepEqual([...notes].sort(), ['Estimate', 'Latest']);
+    assert.match(await a.text('#radar-note'), /^Latest/);
+    return a;
+  },
+  async 'no look-ahead when radar cannot support one, and it says why'() {
+    const a = await open({ frame: t => t.includes('16:48') ? blank : frame }); await a.go();
+    await a.page.locator('#key-note', { hasText: 'No look-ahead: too little rain' }).waitFor({ timeout: 10000 });
+    assert.equal(await a.page.locator('#scrub.ahead').count(), 0);
+    a.S.frame = t => t.includes('16:48') ? null : frame; await a.page.reload();
+    await a.page.locator('#key-note', { hasText: 'missing or old' }).waitFor({ timeout: 25000 });
+    return a;
+  },
+  async 'a refresh while looking ahead keeps the time being looked at'() {
+    const a = await open({ frame: drifting(600, 0) }); await lookReady(a);
+    const now = await a.page.evaluate(() => +document.querySelector('#scrub').value);
+    await a.page.locator('#scrub').fill(String(now + 6));
+    const before = await a.text('#radar-time');
+    a.S.caps = caps.replaceAll('2026-12-28T16:48:55.000Z', '2026-12-28T16:48:55.000Z,2026-12-28T16:50:55.000Z');
+    await a.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await a.page.waitForFunction(b => document.querySelector('#radar-time').textContent !== b, before);
+    assert.match(before, /1:48/); assert.match(await a.text('#radar-time'), /1:50/);
+    assert.match(await a.text('#radar-note'), /^Estimate/);
+    return a;
+  },
+});
+
 // From a real screenshot: at 2:46 PM the phone showed 1:44 radar, tomorrow's 10% and a 2:29 location.
 Object.assign(cases, {
   async 'radar rests on the newest image and returns to it'() {
@@ -360,8 +430,8 @@ Object.assign(cases, {
     assert.match(await a.text('#radar-note'), /^Past/);
     await a.page.clock.runFor(21000);
     assert.match(await a.text('#radar-note'), /^Latest/);
-    await a.page.click('#play'); await a.page.clock.runFor(900);
-    assert.match(await a.text('#radar-note'), /^Past/);
+    await a.page.click('#play'); await a.page.clock.runFor(1500);
+    assert.match(await a.text('#radar-note'), /^Estimate, in \d+ min/);
     await a.page.clock.runFor(20000);
     assert.match(await a.text('#radar-note'), /^Latest/);
     assert.equal(await a.page.locator('#play.playing').count(), 0);

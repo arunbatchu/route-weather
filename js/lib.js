@@ -175,6 +175,77 @@ export function isBlank(rgba) {
   return true;
 }
 
+/** How much of each `cell`-pixel square of an image has echo, 0 to 1, read from a few pixels. */
+export function rainGrid(rgba, width, height, cell) {
+  const w = Math.floor(width / cell), h = Math.floor(height / cell), v = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let n = 0;
+    for (const a of [.2, .5, .8]) for (const b of [.2, .5, .8]) {
+      if (rgba[(Math.floor((y + a) * cell) * width + Math.floor((x + b) * cell)) * 4 + 3]) n++;
+    }
+    v[y * w + x] = n / 9;
+  }
+  return { w, h, v };
+}
+
+function blur({ w, h, v }) {
+  const pass = (src, step, len, at) => {
+    const out = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i++) {
+      const p = at(i);
+      out[i] = ((p > 0 ? src[i - step] : 0) + src[i] + (p < len - 1 ? src[i + step] : 0)) / 3;
+    }
+    return out;
+  };
+  for (let k = 0; k < 2; k++) v = pass(pass(v, 1, w, i => i % w), w, h, i => Math.floor(i / w));
+  return { w, h, v };
+}
+
+/** How alike `a` is to `b` moved back by (dx, dy) cells: 1 same, 0 unrelated. */
+function alike(a, b, dx, dy, skip) {
+  let n = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0, all = 0;
+  dx = Math.round(dx); dy = Math.round(dy);
+  for (let y = 0; y < a.h; y += skip) for (let x = y / skip % 2; x < a.w; x += skip) {
+    all++;
+    const X = x + dx, Y = y + dy;
+    if (X < 0 || Y < 0 || X >= b.w || Y >= b.h) continue;
+    const p = a.v[y * a.w + x], q = b.v[Y * b.w + X];
+    n++; sa += p; sb += q; aa += p * p; bb += q * q; ab += p * q;
+  }
+  const va = aa - sa * sa / n, vb = bb - sb * sb / n;
+  return n < all / 2 || va < 1e-6 || vb < 1e-6 ? 0 : (ab - sa * sb / n) / Math.sqrt(va * vb);
+}
+
+/**
+ * The one movement that best explains recent frames, in cells per minute.
+ * `frames` is [{ t, grid }], oldest first. null when there is too little rain to track,
+ * or when it is changing too much to say where it is going.
+ */
+export function rainMotion(frames, reach) {
+  const last = frames.at(-1);
+  if (!last || last.grid.v.reduce((n, x) => n + (x > 0), 0) < 25) return { motion: null, why: 'too little rain to track' };
+  const soft = new Map(), g = f => soft.get(f) || soft.set(f, blur(f.grid)).get(f);
+  const pairs = [];
+  for (const [from, to] of [[12, 0], [24, 0], [36, 12]]) {
+    const near = m => frames.reduce((a, b) => Math.abs(last.t - b.t - m * MIN) < Math.abs(last.t - a.t - m * MIN) ? b : a);
+    const a = near(from), b = near(to), min = (b.t - a.t) / MIN;
+    if (min >= 8 && min <= 40) pairs.push([a, b, min]);
+  }
+  if (!pairs.length) return { motion: null, why: 'not enough recent images' };
+  let best = { fit: -1 };
+  const look = (vx, vy, skip) => {
+    const fit = pairs.reduce((n, [a, b, min]) => n + alike(g(a), g(b), vx * min, vy * min, skip), 0) / pairs.length;
+    if (fit > best.fit) best = { fit, vx, vy };
+  };
+  const step = reach / 12;
+  look(0, 0, 4);
+  for (let y = -12; y <= 12; y++) for (let x = -12; x <= 12; x++) look(x * step, y * step, 4);
+  const { vx, vy } = best;
+  best = { fit: -1 };
+  for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) look(vx + x * step / 4, vy + y * step / 4, 2);
+  return best.fit < 0.35 ? { motion: null, why: 'its movement is unclear' } : { motion: best };
+}
+
 export function coverage(points, [w, s, e, n]) {
   const inside = points.filter(p => p.lon >= w && p.lon <= e && p.lat >= s && p.lat <= n).length;
   return inside === points.length ? 'all' : inside ? 'part' : 'none';

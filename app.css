@@ -63,6 +63,12 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: env(safe-area-i
 input[type=range] { flex: 1; min-width: 0; height: 48px; margin: 0; accent-color: var(--accent); }
 .warn { padding: 10px 12px; background: var(--warn-bg); color: var(--warn-ink); font-weight: 600; }
 #key { padding: 6px 12px 0; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; font-size: 13px; }
+#radar-time.est { color: var(--gap); }
+/* Mark where "now" is: left is recorded, right is estimated. */
+#track { position: relative; flex: 1; min-width: 0; display: flex; }
+#track #scrub { width: 100%; }
+#track:has(.ahead)::before { content: ""; position: absolute; top: calc(50% - 13px); left: calc(7px + var(--now) * (100% - 16px)); width: 3px; height: 26px; border-radius: 2px; background: var(--soft); pointer-events: none; }
+#radar #stamp { flex: none; width: 146px; }
 /* Colours read off the NOAA legend, about 5 to 70 dBZ */
 #key i { width: 56px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, #6b7db0, #415f9f, #5ab4cc, #33d566, #0a8f12, #06570a, #ffe100, #ffa000, #f00000, #a00000, #ff9dff, #8a00ff); }
 

@@ -60,3 +60,24 @@ Your coordinates go to OSRM and NWS when you use your location, and map tiles sh
 The app itself keeps the last route and forecasts on the phone only.
 
 Leaflet 1.9.4 is bundled under its BSD licence (`vendor/leaflet/LICENSE`).
+
+## Radar look-ahead
+
+NOAA publishes no future radar for Puerto Rico, so the two hours after "now" are worked out on
+the phone: `rainMotion` finds the one movement that best explains the last ~36 minutes, and the
+newest image is slid along it. It cannot foresee showers forming, growing or dying. It is always
+labelled **Estimate**, fades with distance, never feeds the "Weather here" card, and is refused
+when the newest image is old, missing or empty, when there is too little rain to track, or when
+the movement is unclear.
+
+Scored on archived San Juan composites (Iowa Environmental Mesonet, 5 days in December 2026,
+about 200 starts, rain of 15 dBZ or more over the island, a hit is rain within about 5 km):
+
+| Ahead | Shown rain that came true | Real rain that was shown |
+| --- | --- | --- |
+| 30 min | 90% | 91% |
+| 1 h | 78% | 79% |
+| 2 h | 65% | 66% |
+
+Guessing scores about 35%. December trade-wind showers move steadily; summer afternoon storms
+have not been tested and are likely to score worse.

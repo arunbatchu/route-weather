@@ -44,13 +44,13 @@
     <div id="radar">
       <button id="play" type="button" aria-label="Play radar" disabled></button>
       <div id="stamp"><strong id="radar-time">Loading radar…</strong> <span id="radar-note"></span></div>
-      <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Radar frame" disabled>
+      <div id="track"><input id="scrub" type="range" min="0" max="0" value="0" aria-label="Radar time, past to two hours ahead" disabled></div>
     </div>
   </section>
   <p id="radar-warn" class="warn" role="status" hidden></p>
   <div id="key">
     <span>Light</span><i></i><span>Heavy</span>
-    <span class="fine">No color can mean no rain or no radar data.</span>
+    <span class="fine" id="key-note">No color can mean no rain or no radar data.</span>
   </div>
 
   <section id="here" aria-label="Weather at your location" hidden>

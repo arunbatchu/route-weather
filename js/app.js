@@ -18,7 +18,7 @@ map.attributionControl.setPrefix(false);
 L.tileLayer(CONFIG.tiles, { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
 L.control.zoom({ position: 'topright' }).addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
-const radar = new Radar(map, { play: $('play'), scrub: $('scrub'), time: $('radar-time'), note: $('radar-note'), warn: $('radar-warn') });
+const radar = new Radar(map, { play: $('play'), scrub: $('scrub'), time: $('radar-time'), note: $('radar-note'), warn: $('radar-warn'), key: $('key-note') });
 const here = new Here(map, radar, { card: $('here'), body: $('here-body'), speak: $('speak'), close: $('here-close') });
 radar.onupdate = () => { if (here.spot) here.render(); };
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('map'));

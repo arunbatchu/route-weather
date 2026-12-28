@@ -1,7 +1,16 @@
 import { CONFIG, LIMITS, MIN } from './config.js';
-import { radarTimes, chooseFrames, isBlank, merc, ago, clock } from './lib.js';
+import { radarTimes, chooseFrames, isBlank, rainGrid, rainMotion, merc, ago, clock } from './lib.js';
 import { get, pool } from './net.js';
 import { handleOnly } from './touch.js';
+
+const CELL = 2000; // metres on the map, for tracking movement
+const KEY = 'No color can mean no rain or no radar data.';
+/** Rounded to 5 minutes: an estimate should not look exact. */
+const soon = ms => {
+  const m = Math.max(5, Math.round(ms / MIN / 5) * 5), h = Math.floor(m / 60);
+  return [h && `${h} h`, m % 60 && `${m % 60} min`].filter(Boolean).join(' ');
+};
+const unmerc = (x, y) => [Math.atan(Math.sinh(y / 6378137)) * 180 / Math.PI, x / 6378137 * 180 / Math.PI];
 
 /**
  * Blends the ~1 km squares into smooth shapes for display only; readings use the raw frame.
@@ -22,11 +31,14 @@ async function smooth(bmp) {
 /**
  * Animated radar. Each frame is one image we fetch ourselves, not a tile layer,
  * so a failed or empty frame is noticed instead of looking like clear weather.
+ *
+ * `frames` are real images, oldest first; the last one is "now". `future` holds estimates:
+ * the newest image slid along the rain's recent movement. The slider runs through both.
  */
 export class Radar {
   constructor(map, ui) {
     this.map = map; this.ui = ui;
-    this.frames = []; this.at = -1; this.playing = false;
+    this.frames = []; this.future = []; this.why = ''; this.at = -1; this.playing = false;
     this.failed = false; this.loading = false; this.covered = true;
     map.createPane('radar').style.zIndex = 350;
     this.outline = L.rectangle([[0, 0], [0, 0]], { color: '#5b6b7a', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
@@ -37,20 +49,23 @@ export class Radar {
   /** Area to load: [west, south, east, north], clipped to what the layer publishes. */
   setArea([w, s, e, n]) {
     const x = CONFIG.radarExtent;
-    const box = [Math.max(w, x[0]), Math.max(s, x[1]), Math.min(e, x[2]), Math.min(n, x[3])];
-    this.covered = box[0] < box[2] && box[1] < box[3];
+    const clip = pad => [Math.max(w - pad, x[0]), Math.max(s - pad, x[1]), Math.min(e + pad, x[2]), Math.min(n + pad, x[3])];
+    const seen = clip(0), box = clip(CONFIG.radarPad);
+    this.covered = seen[0] < seen[2] && seen[1] < seen[3];
     this.box = box;
     this.run = {}; this.loading = false; // disown any refresh of the old area
     this.clear();
     if (!this.covered) { this.pause(); this.outline.remove(); this.label(); return Promise.resolve(); }
-    this.outline.setBounds([[box[1], box[0]], [box[3], box[2]]]).addTo(this.map);
+    this.outline.setBounds(this.bounds()).addTo(this.map);
     return this.refresh();
   }
 
   clear() {
     for (const f of this.frames) this.drop(f);
-    this.frames = []; this.at = -1;
+    this.frames = []; this.future = []; this.tracked = null; this.at = -1;
   }
+  get now() { return this.frames.length - 1; }
+  get end() { return this.now + this.future.length; }
   drop(f) { f.layer?.remove(); if (f.url) URL.revokeObjectURL(f.url); }
 
   async refresh() {
@@ -80,15 +95,49 @@ export class Radar {
     }
   }
 
-  /** Swap in a new list, staying on the newest frame or on the one being looked at. */
+  /** Swap in a new list, staying on "now" or on the time being looked at. */
   commit(next) {
-    const wasLast = this.at < 0 || this.at === this.frames.length - 1;
-    const showing = this.frames[this.at]?.time;
+    const shown = this.at === this.now ? null : [...this.frames, ...this.future][this.at];
     for (const f of this.frames) if (!next.includes(f)) this.drop(f);
     this.frames = next;
-    this.ui.scrub.max = Math.max(0, next.length - 1);
-    const same = next.findIndex(f => f.time === showing);
-    this.show(wasLast || same < 0 ? next.length - 1 : same);
+    this.lookAhead();
+    let at = this.now;
+    if (shown?.lead) {
+      const t = Date.parse(shown.time), i = this.future.findIndex(f => Date.parse(f.time) >= t - 5 * MIN);
+      if (i >= 0) at = this.now + 1 + i;
+    } else if (shown) {
+      const i = next.indexOf(shown);
+      if (i >= 0) at = i;
+    }
+    this.ui.scrub.max = Math.max(0, this.end);
+    this.ui.scrub.parentElement.style.setProperty('--now', this.end > 0 ? this.now / this.end : 1);
+    this.ui.scrub.classList.toggle('ahead', this.future.length > 0);
+    this.show(at);
+  }
+
+  /** Work out where the newest image is heading, or say why we cannot. */
+  lookAhead() {
+    const newest = this.frames.at(-1), usable = this.frames.filter(f => f.grid);
+    this.future = []; this.why = '';
+    if (!newest) return;
+    const t0 = Date.parse(newest.time);
+    if (newest.state === 'failed' || Date.now() - t0 > LIMITS.radarStale) { this.why = 'the newest image is missing or old'; return; }
+    const id = usable.map(f => f.time).join();
+    if (this.tracked?.id !== id) {
+      const found = rainMotion(usable.map(f => ({ t: Date.parse(f.time), grid: f.grid })), 3); // up to 100 km/h
+      this.tracked = { id, ...found };
+    }
+    const { motion, why } = this.tracked;
+    if (!motion) { this.why = why; return; }
+    for (let lead = 10 * MIN; lead <= LIMITS.lookAhead; lead += 10 * MIN) {
+      this.future.push({ lead, time: new Date(t0 + lead).toISOString(), dx: motion.vx * CELL * lead / MIN, dy: -motion.vy * CELL * lead / MIN });
+    }
+  }
+
+  /** The loaded area, moved by (dx, dy) map metres. */
+  bounds(dx = 0, dy = 0) {
+    const [w, s, e, n] = this.box, [x1, y1] = merc(w, s), [x2, y2] = merc(e, n);
+    return [unmerc(x1 + dx, y1 + dy), unmerc(x2 + dx, y2 + dy)];
   }
 
   async load(f, [w, s, e, n]) {
@@ -107,7 +156,9 @@ export class Radar {
       const bmp = await createImageBitmap(blob);
       const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(bmp, 0, 0);
-      f.state = isBlank(g.getImageData(0, 0, c.width, c.height).data) ? 'blank' : 'ok';
+      const { data } = g.getImageData(0, 0, c.width, c.height);
+      f.state = isBlank(data) ? 'blank' : 'ok';
+      f.grid = rainGrid(data, c.width, c.height, CELL * scale);
       f.url = URL.createObjectURL(await smooth(bmp).catch(() => blob));
       f.layer = L.imageOverlay(f.url, [[s, w], [n, e]], { pane: 'radar', opacity: 0, className: 'radar-img' }).addTo(this.map);
     } catch {
@@ -118,7 +169,12 @@ export class Radar {
   show(i) {
     for (const f of this.frames) f.layer?.setOpacity(0); // all: a refresh may have moved them
     this.at = i;
-    this.frames[i]?.layer?.setOpacity(0.7);
+    const est = this.future[i - this.now - 1], f = est ? this.frames.at(-1) : this.frames[i];
+    // An estimate is the newest image, moved, and fainter the further ahead it goes. The dashed
+    // edge moves with it: beyond that edge nothing is known.
+    const at = this.box && this.bounds(est?.dx, est?.dy);
+    if (at) { this.frames.at(-1)?.layer?.setBounds(at); this.outline.setBounds(at); }
+    f?.layer?.setOpacity(est ? 0.7 - 0.15 * est.lead / LIMITS.lookAhead : 0.7);
     this.ui.scrub.value = i;
     this.label();
   }
@@ -142,22 +198,28 @@ export class Radar {
     return { time: f.time, echo: !isBlank(g.getImageData(0, 0, 5, 5).data) };
   }
 
-  /** The past never stays on screen by itself: go back to the newest image. */
+  /** Neither the past nor a guess stays on screen by itself: go back to the newest image. */
   returnSoon() {
     clearTimeout(this.back);
-    this.back = setTimeout(() => { if (!this.playing && this.frames.length) this.show(this.frames.length - 1); }, 20000);
+    this.back = setTimeout(() => { if (!this.playing && this.frames.length) this.show(this.now); }, 20000);
   }
   toggle() { if (this.playing) { this.pause(); this.returnSoon(); } else this.play(); }
   pause() { this.playing = false; clearTimeout(this.timer); this.button(); }
+  /** From now to two hours ahead, twice, then back to now. With no look-ahead, the past hour. */
   play() {
-    if (this.frames.length < 2) return;
+    if (this.end < 1) return;
     this.playing = true; this.button(); clearTimeout(this.back);
     let passes = 0;
     const tick = () => {
       if (!this.playing) return;
-      if (this.frames.length) this.show((this.at + 1) % this.frames.length);
-      if (this.at === this.frames.length - 1 && ++passes === 2) return this.pause(); // ends on the newest
-      this.timer = setTimeout(tick, this.at === this.frames.length - 1 ? 1800 : 450);
+      const start = this.future.length ? this.now : 0;
+      if (this.at >= this.end) {
+        if (passes === 2) { this.show(this.now); return this.pause(); }
+        this.show(start);
+      } else this.show(this.at + 1);
+      const last = this.at >= this.end;
+      if (last) passes++;
+      this.timer = setTimeout(tick, last ? 1800 : this.at === start ? 900 : 500);
     };
     tick();
   }
@@ -168,9 +230,13 @@ export class Radar {
 
   /** Words for the frame on screen, and a warning that stays put while it animates. */
   label() {
-    const { time, note, warn, scrub, play } = this.ui;
-    const now = Date.now(), f = this.frames[this.at], newest = this.frames.at(-1);
-    scrub.disabled = play.disabled = this.frames.length < 2;
+    const { time, note, warn, scrub, play, key } = this.ui;
+    const now = Date.now(), newest = this.frames.at(-1);
+    const est = this.future[this.at - this.now - 1], f = est ? newest : this.frames[this.at];
+    scrub.disabled = play.disabled = this.end < 1;
+    key.textContent = est ? 'Estimate only. New showers can still form.'
+      : f && f === newest && this.why && !this.loading ? `${KEY} No look-ahead: ${this.why}.` : KEY;
+    time.classList.toggle('est', !!est);
     let w = '';
     if (!this.covered) {
       time.textContent = 'No radar here'; note.textContent = '';
@@ -180,9 +246,9 @@ export class Radar {
       if (this.loading && Date.now() - this.since > 5500) w = 'Radar is still loading. The map cannot show whether it is raining yet.';
       if (!this.loading) w = 'Radar did not load. The map cannot show whether it is raining.';
     } else {
-      const t = Date.parse(f.time);
+      const t = Date.parse((est || f).time);
       time.textContent = clock(t, CONFIG.homeTz, { zone: true });
-      note.textContent = f.state === 'failed' ? 'frame missing' : f.state === 'blank' ? 'empty frame' : `${f === newest ? 'Latest' : 'Past'}, ${ago(now - t)}`;
+      note.textContent = est ? `Estimate, in ${soon(t - now)}` : f.state === 'failed' ? 'frame missing' : f.state === 'blank' ? 'empty frame' : `${f === newest ? 'Latest' : 'Past'}, ${ago(now - t)}`;
       const age = now - Date.parse(newest.time);
       const gaps = this.frames.filter(x => x.state === 'failed').length;
       if (this.frames.every(x => x.state === 'failed')) w = 'No radar images loaded. The map cannot show whether it is raining.';

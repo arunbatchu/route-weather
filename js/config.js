@@ -8,6 +8,7 @@ export const CONFIG = {
   radarLayer: 'carib_bref_qcd',
   // Published extent of the Caribbean layer: [west, south, east, north]
   radarExtent: [-90, 10, -60, 25],
+  radarPad: 1, // degrees loaded beyond the view, so rain can move in from outside it
   // Searched first; the rest of the US only if nothing matches here.
   homeBox: [-68, 17.6, -64.5, 18.7],
   homeView: [[17.85, -67.35], [18.6, -65.5]],
@@ -16,6 +17,7 @@ export const CONFIG = {
 export const MIN = 60e3, HOUR = 3600e3;
 export const LIMITS = {
   radarStale: 10 * MIN,       // frames normally arrive every ~2 min, ~3 min late
+  lookAhead: 120 * MIN,       // about 2 in 3 right at 2 h (see README); do not extend untested
   forecastIssued: 12 * HOUR,  // NWS has not updated the forecast in this long
   forecastFetched: 1 * HOUR,  // this phone has not managed to re-check in this long
   cacheKeep: 24 * HOUR,
