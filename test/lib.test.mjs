@@ -168,16 +168,25 @@ test('radar colours: heavy is never called light, on the legend and as measured'
   const { legend, measured } = JSON.parse(await readFile(new URL('./fixtures/radar-colours.json', import.meta.url)));
   const of = hex => lib.strength(...hex.match(/../g).map(x => parseInt(x, 16)), 255);
   for (const [dbz, hex] of legend) {
-    if (dbz >= 36) assert.equal(of(hex), lib.HEAVY, `${dbz} #${hex}`);
-    else if (dbz >= 29 && dbz < 33.5) assert.equal(of(hex), lib.MODERATE, `${dbz} #${hex}`);
-    else if (dbz >= 8 && dbz < 25) assert.equal(of(hex), lib.LIGHT, `${dbz} #${hex}`);
+    if (dbz >= 34.6) assert.equal(of(hex), lib.HEAVY, `${dbz} #${hex}`);
+    else if (dbz >= 28.5 && dbz < 34) assert.equal(of(hex), lib.MODERATE, `${dbz} #${hex}`);
+    else if (dbz >= 8 && dbz < 27) assert.equal(of(hex), lib.LIGHT, `${dbz} #${hex}`);
   }
   for (const [dbz, hex] of measured) {
     if (dbz >= 37) assert.equal(of(hex), lib.HEAVY, `measured ${dbz} #${hex}`);
     if (dbz >= 30) assert.ok(of(hex) >= lib.MODERATE, `measured ${dbz} #${hex}`);
     if (dbz < 26) assert.ok(of(hex) <= lib.LIGHT, `measured ${dbz} #${hex}`);
   }
+  // No hole between neighbouring legend colours, where an in-between shade would go ungraded.
+  const rgb = hex => hex.match(/../g).map(x => parseInt(x, 16)), on = legend.filter(([dbz]) => dbz >= 8 && dbz < 47);
+  for (let i = 1; i < on.length; i++) for (const f of [.25, .5, .75]) {
+    const [p, q] = [rgb(on[i - 1][1]), rgb(on[i][1])], mix = p.map((x, j) => Math.round(x + (q[j] - x) * f));
+    assert.ok(lib.strength(...mix, 255) >= Math.min(of(on[i - 1][1]), of(on[i][1])), `between ${on[i - 1]} and ${on[i]}`);
+  }
   assert.equal(lib.strength(0, 0, 0, 0), 0);
   assert.equal(lib.strength(128, 128, 128, 255), 1); // unknown colour: rain, strength not claimed
   assert.equal(lib.rainWord(1), 'Rain');
+  const px = (...cs) => new Uint8ClampedArray(cs.flat());
+  assert.equal(lib.strongest(px([0, 200, 0, 255], [128, 128, 128, 255])), 1); // light beside unknown: not "light"
+  assert.equal(lib.rainLater({ w: 3, h: 3, k: Uint8Array.of(0, 0, 0, 0, 2, 1, 0, 0, 0) }, { vx: 0, vy: 0 }, 1.5, 1.5, 0), 1);
 });

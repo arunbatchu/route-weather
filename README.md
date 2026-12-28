@@ -90,11 +90,14 @@ have not been tested and are likely to score worse.
 
 Strength comes from the radar colour. NOAA's legend image is numbered, and 12 of its frames
 compared pixel by pixel with the same moments in the Iowa archive agreed within about 2 dBZ.
-Moderate starts at 28 dBZ, heavy at 35 (yellow-olive and up). A colour the app does not know is
-just "rain".
+Moderate starts at 28 dBZ, heavy at 35 (yellow-olive and up). A colour that is not on
+the scale is just "rain", unless stronger rain is right beside it.
 
 "Light", "moderate" and "heavy" are said only for the newest image. Ahead of time the app says
 only "heavy rain possible" (within 30 minutes) or "may be heavy" (within an hour). On the archived
 days, rain shown as heavy was heavy within about 3 km 58% of the time at 15 minutes, 44% at 30 and
 30% at an hour, against 5% by chance; 29% of the heavy rain that fell had looked light 30 minutes
 before, which is why "light" is never forecast.
+
+When the app cannot tell how rain is moving (one small storm is too little to track), it still
+checks the newest image along the whole road and says what is there now and how far away.

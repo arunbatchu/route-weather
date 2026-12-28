@@ -193,11 +193,14 @@ export const LIGHT = 2, MODERATE = 3, HEAVY = 4;
  */
 export function strength(r, g, b, a) {
   if (!a) return 0;
-  if ((r >= 0x80 && b < 0x40) || (b >= 0xe0) || (r >= 0x50 && !g && b >= 0xc0)) return HEAVY; // yellow, red, pink, purple
+  if ((r >= 0x70 && b < 0x40) || (b >= 0xe0) || (r >= 0x50 && !g && b >= 0xc0)) return HEAVY; // yellow, red, pink, purple
   if (b < 0x20 && g <= 0x95 && g > r) return MODERATE; // dark green to olive
   if (r < 0x60 && g > r && Math.max(g, b) >= 0x90) return LIGHT; // blue, teal, bright green
   return 1; // a colour we do not know is never called light
 }
+
+/** Sorts strengths; rain we cannot grade ranks above light, so it is never hidden behind it. */
+export const rank = s => [0, 2, 1, 3, 4][s] ?? 0;
 
 /** For rain seen in the newest image, never for an estimate. */
 export const rainWord = s => ({ [LIGHT]: 'Light rain', [MODERATE]: 'Moderate rain', [HEAVY]: 'Heavy rain' })[s] || 'Rain';

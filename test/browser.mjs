@@ -53,6 +53,10 @@ async function open(o = {}, opts = {}) {
     async go() { await page.fill('#from', 'Old San Juan'); await page.fill('#to', 'Ponce'); await page.click('#go'); await page.waitForFunction(() => !document.querySelector('#trip').hidden && !document.querySelector('#refresh').disabled && !document.querySelector('.loading') && !/Loading/.test(document.querySelector('#radar-time').textContent), null, { timeout: 25000 }); } };
 }
 
+const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
+const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ c >>> 8; return ~c >>> 0; };
+const chunk = (type, d) => { const o = Buffer.alloc(d.length + 12); o.writeUInt32BE(d.length); o.write(type, 4); d.copy(o, 8); o.writeUInt32BE(crc(o.subarray(4, -4)), d.length + 8); return o; };
+
 const cases = {
   async 'normal route with the recorded San Juan forecast'() {
     const a = await open(); await a.go();
@@ -355,9 +359,6 @@ Object.assign(cases, {
 
 /** Radar images of blobs drifting at a known speed, in map metres per minute. */
 function drifting(vx, vy, big = false, colour = 0x00c800ff) {
-  const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
-  const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ c >>> 8; return ~c >>> 0; };
-  const chunk = (type, d) => { const o = Buffer.alloc(d.length + 12); o.writeUInt32BE(d.length); o.write(type, 4); d.copy(o, 8); o.writeUInt32BE(crc(o.subarray(4, -4)), d.length + 8); return o; };
   const blobs = Array.from({ length: 60 }, (_, i) => [(i * 7919 % 1000 / 1000 - .5) * 9e5, (i * 104729 % 997 / 997 - .5) * 7e5, 6000 + i * 37 % 9 * 1500]);
   return (time, q) => {
     const [x1, y1, x2, y2] = q.get('bbox').split(',').map(Number), w = +q.get('width'), h = +q.get('height'), min = (Date.parse(time) - NOW) / 6e4;
@@ -602,22 +603,12 @@ Object.assign(cases, {
 });
 
 Object.assign(cases, {
-  async 'strength: said for now, only "possible" for later, never "light" ahead'() {
+  async 'strength words for rain over the car now'() {
     const words = { '0x00c800ff': /^Light rain near you now/, '0x0a730cff': /^Moderate rain near you now/, '0xffce00ff': /^Heavy rain near you now/, '0x808080ff': /^Rain near you now/ };
     for (const [c, say] of Object.entries(words)) {
       const a = await open({ gps: at(900), frame: drifting(0, 0, true, +c) }); await a.go();
       await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
       await a.page.locator('#summary', { hasText: say }).waitFor({ timeout: 10000 }); await a.close();
-    }
-    for (const [c, ok] of [[0xffce00ff, /^Heavy rain possible (in about|about)|^Rain (in about|about)[\s\S]*(May be heavy|Forecast)/], [0x00c800ff, /^Rain (in about|about)/]]) {
-      const a = await open({ gps: at(0), frame: drifting(600, 300, false, c) }); await a.go(); await lookReady(a);
-      for (const i of [300, 600, 900, 1200, 1500]) {
-        await a.ctx.setGeolocation(at(i)); if (i === 300) await a.page.click('#follow');
-        await a.page.waitForTimeout(400); const t = await a.text('#answer');
-        if (!/now/.test(t.split('\n')[0]) && /^[^\n]*ain/.test(t) && !/chance/.test(t.split('\n')[0])) assert.match(t, ok);
-        assert.doesNotMatch(t, /[Ll]ight rain (in|about|possible)/);
-      }
-      await a.close();
     }
     return { errors: [], close() {} };
   },
@@ -739,8 +730,144 @@ Object.assign(cases, {
   },
 });
 
+// Found by review of the strength words. Each blob is put on the road by drive time, so every
+// answer below has one right wording.
+const M = (lon, lat) => [6378137 * lon * Math.PI / 180, 6378137 * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
+/** blobs: [lat, lon, radius, colour, dx, dy] in map metres where they are at NOW; vx, vy a minute. */
+function paint(blobs, vx = 0, vy = 0) {
+  return (time, q) => {
+    const [x1, y1, x2, y2] = q.get('bbox').split(',').map(Number), w = +q.get('width'), h = +q.get('height'), min = (Date.parse(time) - NOW) / 6e4;
+    const raw = Buffer.alloc((w * 4 + 1) * h), sx = (x2 - x1) / w;
+    for (const [lat, lon, rad, colour, dx = 0, dy = 0] of blobs) {
+      const [bx, by] = M(lon, lat), px = (bx + dx + vx * min - x1) / sx, py = (y2 - by - dy - vy * min) / sx, k = rad / sx;
+      for (let y = Math.max(0, Math.ceil(py - k)); y < Math.min(h, py + k); y++) for (let x = Math.max(0, Math.ceil(px - k)); x < Math.min(w, px + k); x++) {
+        if ((x - px) ** 2 + (y - py) ** 2 < k * k) raw.writeUInt32BE(colour, y * (w * 4 + 1) + 1 + x * 4);
+      }
+    }
+    const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 6;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+  };
+}
+const { vertexTimes } = await import('../js/lib.js');
+const road = osrm.routes[0].geometry.coordinates, roadTimes = vertexTimes(osrm.routes[0]), idx = min => roadTimes.findIndex(t => t >= min * 60);
+const LT = 0x00c800ff, HV = 0xffce00ff;
+const on = (min, r, c, dx = 0, dy = 0) => { const [lon, lat] = road[idx(min)]; return [lat, lon, r, c, dx, dy]; };
+// Enough rain at sea, north of the island, for the app to see how things move.
+const sea = Array.from({ length: 40 }, (_, i) => [18.95 + (i * 104729 % 997 / 997) * .9, -67.6 + (i * 7919 % 1000 / 1000) * 3, 4000 + i * 37 % 9 * 1200, LT]);
+const three = () => fc(Array(12).fill(3));
+const settled = a => a.page.waitForFunction(() => !/Checking/.test(document.querySelector('#meet').textContent), null, { timeout: 20000 });
+const drive = async (a, min) => { await a.ctx.setGeolocation(at(idx(min))); await a.page.click('#follow'); await a.page.locator('#trail').waitFor(); };
+Object.assign(cases, {
+  async 'one small storm on the road ahead is said, though too small to track'() {
+    const a = await open({ gps: at(idx(17)), nws: three, frame: paint([on(26, 4500, HV)]) }); await a.go(); await settled(a);
+    assert.match(await a.text('#answer'), /^Heavy rain on your route now\s+Radar shows heavy rain about \d+ mi from the start now\. It cannot say where[\s\S]*too little rain to track\. Forecast: up to 3%/);
+    await drive(a, 17);
+    assert.match(await a.text('#answer'), /^Heavy rain on your route now\s+Radar shows heavy rain about [1-9] mi ahead now/);
+    await a.ctx.setGeolocation(at(idx(40))); // past it
+    await a.page.locator('#summary', { hasText: 'Highest rain chance 3%' }).waitFor({ timeout: 10000 });
+    return a;
+  },
+  async 'light rain here does not hide a heavy storm further on'() {
+    const a = await open({ nws: three, frame: paint([on(0, 2500, LT), on(26, 3500, HV)]) }); await a.go(); await settled(a);
+    assert.match(await a.text('#answer'), /^Light rain at the start now\s+Radar shows it, and heavy rain about \d+ mi from the start now/);
+    return a;
+  },
+  async 'leaving a little later keeps the storm and gives the true reason'() {
+    const a = await open({ nws: three, frame: paint([on(0, 4500, HV)]) }); await a.go(); await settled(a);
+    assert.match(await a.text('#answer'), /^Heavy rain at the start now/);
+    await a.page.click('#later');
+    assert.match(await a.text('#answer'), /^Heavy rain at the start now[\s\S]*too little rain to track/);
+    await a.page.locator('#slider').fill('12');
+    assert.match(await a.text('#meet'), /only looks two hours ahead/);
+    return a;
+  },
+  async 'heavy rain in a third spell is not left out, and the map agrees'() {
+    const a = await open({ nws: three, frame: paint([on(8, 2000, LT), on(26, 2500, LT), on(45, 4000, HV), ...sea]) }); await a.go(); await lookReady(a);
+    assert.match(await a.text('#answer'), /then on and off from about [\s\S]*May be heavy about 1:3\d\sPM/);
+    const n = +await a.page.locator('#scrub').inputValue(); let heavy = 0;
+    for (let i = 1; i < 7; i++) { await a.page.locator('#scrub').fill(String(n + i)); if (/rain, maybe heavy/.test(await a.page.locator('.ghost').textContent())) heavy++; }
+    assert.ok(heavy);
+    return a;
+  },
+  async 'heavy rain ahead: possible within 30 min, may be within the hour, plain beyond'() {
+    const say = async (min, c, re) => {
+      const a = await open({ nws: three, gps: at(0), frame: paint([on(min, 4000, c), ...sea]) }); await a.go(); await lookReady(a); await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+      const t = await a.text('#answer'); assert.match(t, re); if (min > 60 || c === LT) assert.doesNotMatch(t, /heavy/i); assert.doesNotMatch(t, /light rain/i); await a.close();
+    };
+    await say(20, HV, /^Heavy rain possible in about \d+ min/);
+    await say(48, HV, /^Rain in about \d+ min[\s\S]*May be heavy about/);
+    await say(75, HV, /^Rain in about \d+ min/);
+    await say(20, LT, /^Rain in about \d+ min/);
+    return { errors: [], close() {} };
+  },
+  async 'an estimate never downgrades what the image shows over the car'() {
+    // Heavy over the car in the image; the estimate, minutes on, has slid it away and light rain in.
+    const a = await open({ gps: at(idx(17)), nws: three, frame: paint([on(17, 9000, LT, -9000), on(17, 3500, HV), ...sea], 1400) }); await a.go(); await lookReady(a); await drive(a, 17); await a.page.click('#here-btn');
+    for (const m of [3, 6]) {
+      await a.page.clock.setSystemTime(NOW + m * 6e4); await a.ctx.setGeolocation({ ...at(idx(17)), latitude: at(idx(17)).latitude + m * 1e-6 }); await a.page.clock.runFor(16000);
+      const card = await a.text('#here-body'), top = await a.text('#summary');
+      if (/heavy rain/.test(card)) assert.match(top, /^(Heavy rain|Rain) near you now/); else assert.fail(card);
+    }
+    return a;
+  },
+  async 'weather here and the answer agree about heavy rain close by'() {
+    const a = await open({ gps: at(idx(17)), nws: three, frame: paint([on(17, 1500, HV, 3600), ...sea]) }); await a.go(); await drive(a, 17); await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: /no rain over you, but heavy rain within about 3 miles/ }).waitFor({ timeout: 10000 });
+    assert.match(await a.text('#summary'), /^Heavy rain near you now/);
+    a.S.frame = paint([on(17, 9000, HV), ...sea]); await a.close();
+    const b = await open({ gps: at(idx(17)), nws: three, frame: paint([on(17, 9000, HV), ...sea]) });
+    await b.page.click('#here-btn'); await b.page.locator('#here-body', { hasText: /Radar shows heavy rain over or beside you \(/ }).waitFor({ timeout: 20000 });
+    return b;
+  },
+  async 'spoken weather waits for radar and says when the forecast is not for here'() {
+    let free, down = false; const held = new Promise(r => { free = r; }), big = paint([on(17, 30000, HV), ...sea]);
+    const hear = a => a.page.evaluate(() => { window.said = []; speechSynthesis.speak = u => window.said.push(u.text); });
+    const a = await open({ gps: at(idx(17)), nws: three, frame: (t, q) => held.then(() => big(t, q)) }); await hear(a);
+    await a.page.click('#follow'); await a.page.waitForTimeout(400); await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: '3%' }).waitFor({ timeout: 15000 });
+    assert.deepEqual(await a.page.evaluate(() => window.said), []);
+    free(); await a.page.waitForFunction(() => window.said.length, null, { timeout: 20000 });
+    assert.match((await a.page.evaluate(() => window.said))[0], /heavy rain over or beside you/); await a.close();
+    const b = await open({ gps: at(900), point: lat => down ? null : `https://api.weather.gov/gridpoints/SJU/${Math.round(lat * 1000)}/forecast/hourly`, nws: () => down ? null : three() }); await hear(b);
+    await b.page.click('#here-btn'); await b.page.locator('#here-body', { hasText: '3%' }).waitFor({ timeout: 15000 });
+    down = true; await b.page.click('#follow'); await b.ctx.setGeolocation({ ...at(900), latitude: at(900).latitude - .07 });
+    await b.page.locator('#here-body', { hasText: 'mi from here' }).waitFor({ timeout: 20000 }); await b.page.click('#speak');
+    assert.match((await b.page.evaluate(() => window.said)).at(-1), /This forecast is for \d+ miles from here[\s\S]*3%/);
+    return b;
+  },
+  async 'a rough fix does not cancel off route'() {
+    const a = await open({ gps: at(idx(17)), nws: three, frame: paint(sea) }); await a.go(); await drive(a, 17);
+    await a.ctx.setGeolocation({ latitude: 18.35, longitude: -65.9, accuracy: 10 }); await a.page.locator('#summary', { hasText: 'Can’t tell' }).waitFor({ timeout: 10000 });
+    await a.ctx.setGeolocation({ latitude: 18.35, longitude: -65.89, accuracy: 400 }); await a.page.waitForTimeout(600);
+    assert.match(await a.text('#summary'), /^Can’t tell/); assert.equal(await a.page.locator('#trail').isVisible(), false);
+    return a;
+  },
+  async 'arriving: rain there is said'() {
+    const e = road.length - 4, [lon, lat] = road[e];
+    const a = await open({ gps: at(e), nws: three, frame: paint([[lat, lon, 5000, HV], ...sea]) }); await a.go(); await lookReady(a); await a.page.click('#follow'); await a.page.locator('#trail').waitFor();
+    assert.match(await a.text('#summary'), /^Heavy rain near you now/);
+    return a;
+  },
+  async 'limits of the look-ahead are said when there is rain too; old radar is framed'() {
+    const a = await open({ nws: three, frame: paint([on(5, 4000, LT), ...sea]) }); await a.go(); await lookReady(a);
+    await a.page.locator('#slider').fill('5'); // 2:00 PM: arrives after the estimate ends
+    a.S.frame = null; const t = await a.text('#answer');
+    assert.match(t, /^Rain about [\s\S]*It cannot see past 2:48\sPM/);
+    a.S.caps = null; await a.page.clock.setSystemTime(NOW + 17 * 6e4); await a.page.clock.runFor(16000);
+    assert.equal(await a.page.evaluate(() => getComputedStyle(document.querySelector('#map'), '::after').borderTopWidth), '4px');
+    return a;
+  },
+  async 'road the estimate cannot see is said'() {
+    const a = await open({ nws: three, frame: paint(sea, 1900, 0) }); await a.go(); await lookReady(a);
+    await a.page.click('#later'); // it arrives when the air there will have come from beyond the image
+    assert.match(await a.text('#meet'), /cannot see part of your drive/);
+    return a;
+  },
+});
+
 let failed = 0;
-const jobs = Object.entries(cases);
+const only = process.env.ONLY && new RegExp(process.env.ONLY); // for working on a few; the full run is the check
+const jobs = Object.entries(cases).filter(([n]) => !only || only.test(n));
 await Promise.all(Array.from({ length: 6 }, async () => {
   while (jobs.length) {
     const [name, run] = jobs.shift();

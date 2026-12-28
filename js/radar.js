@@ -200,6 +200,7 @@ export class Radar {
   async sample(lat, lon) {
     if (!this.covers(lat, lon)) return { outside: true };
     if (!this.frames.length && this.loading) return { loading: true };
+    const near = this.over(lat, lon);
     const f = this.frames.at(-1);
     if (!f?.blob || f.state === 'failed') return null;
     if (f.state === 'blank') return { time: f.time, blank: true };
@@ -207,10 +208,10 @@ export class Radar {
     const bmp = await createImageBitmap(f.blob);
     const c = new OffscreenCanvas(5, 5), g = c.getContext('2d');
     g.drawImage(bmp, 2 - Math.floor((x - x1) / (x2 - x1) * bmp.width), 2 - Math.floor((y2 - y) / (y2 - y1) * bmp.height));
-    return { time: f.time, echo: strongest(g.getImageData(0, 0, 5, 5).data) };
+    return { time: f.time, echo: strongest(g.getImageData(0, 0, 5, 5).data), near };
   }
 
-  /** Rain near a spot in the newest image, not an estimate. */
+  /** Strongest rain within 2 to 4 km of a spot in the newest image, not an estimate. */
   over(lat, lon) {
     const f = this.frames.at(-1);
     if (!f?.grid || this.stale) return null;

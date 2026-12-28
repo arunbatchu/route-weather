@@ -1,5 +1,5 @@
 import { LIMITS, MIN } from './config.js';
-import { rainAt, nextHours, whyStale, ago, clock, moment, metres, rainWord } from './lib.js';
+import { rainAt, nextHours, whyStale, ago, clock, moment, metres, rainWord, rank } from './lib.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
 
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
@@ -74,7 +74,7 @@ export class Here {
   }
 
   close() {
-    this.reveal = this.aloud = false;
+    this.reveal = false; this.aloud = 0;
     this.spot = null; this.ui.card.hidden = true;
     if ('speechSynthesis' in window) speechSynthesis.cancel();
   }
@@ -102,7 +102,7 @@ export class Here {
   async radarLine(now) {
     const r = await this.radar.sample(this.spot.lat, this.spot.lon);
     if (!r) return { bad: true, text: 'Radar did not load, so it may be raining.' };
-    if (r.loading) return { text: 'Checking radar…' };
+    if (r.loading) return { loading: true, text: 'Checking radar…' };
     if (r.outside) return { bad: true, text: 'Radar does not cover this spot.' };
     const t = Date.parse(r.time), when = `${moment(t, this.entry.grid?.tz, now)}, ${ago(now - t)}`;
     if (now - t > LIMITS.radarStale) return { bad: true, text: `Radar is old (${when}), so it cannot say if it is raining now.` };
@@ -111,9 +111,11 @@ export class Here {
     if (now - this.spot.at > 5 * MIN) {
       return { bad: true, text: `Radar shows ${r.echo ? '' : 'no '}rain where you were, not where you are now (${when}).` };
     }
+    // The answer above looks this far round the car too: the two must not seem to disagree.
+    const near = rank(r.near) > rank(r.echo) ? `${rainWord(r.near).toLowerCase()} within about 3 miles` : '';
     return r.echo
-      ? { text: `Radar shows ${rainWord(r.echo).toLowerCase()} over or beside you (${when}).` }
-      : { text: `Radar shows no rain over you (${when}). It can miss light or low showers.` };
+      ? { text: `Radar shows ${rainWord(r.echo).toLowerCase()} over or beside you${near && `, and ${near}`} (${when}).` }
+      : { text: `Radar shows no rain over you${near && `, but ${near}`} (${when}). It can miss light or low showers.` };
   }
 
   async render() {
@@ -128,23 +130,27 @@ export class Here {
     const doubt = old || spot.accuracy > 1000;
     const where = `${old ? 'This is for where you were' : 'Your location'} at ${moment(spot.at, entry.grid?.tz, now)}, accurate to ${accuracyText(spot.accuracy)}.`;
     const place = el('p', doubt ? 'why' : 'fine', where + (old ? ' Tap Weather here to update.' : ''));
+    const borrowed = entry.back && `${entry.error}. This forecast is for ${Math.max(1, Math.round(entry.back / 1609))} mi from here.`;
     const hour = h => clock(h.s, entry.grid?.tz).replace(':00', '');
     const oldNext = whyStale(entry, now) ? ' (old forecast)' : '';
     this.ui.body.replaceChildren(
       ...(doubt ? [place] : []), // a doubtful position comes before the weather for it
       el('strong', '', head),
       ...(sky ? [el('p', '', sky)] : []),
-      ...(entry.back ? [el('p', 'why', `${entry.error}. This forecast is for ${Math.max(1, Math.round(entry.back / 1609))} mi from here.`)] : []),
+      ...(entry.back ? [el('p', 'why', borrowed)] : []),
       ...(r.why ? [el('p', 'why', `${r.why}.`)] : []),
       el('p', radar.bad ? 'why' : '', radar.text),
       ...(next.length ? [el('p', '', `Next${oldNext}: ${next.map(h => `${hour(h)} ${h.pop === null ? '?' : `${h.pop}%`}`).join(' · ')}`)] : []),
       ...(doubt ? [] : [place]),
     );
-    this.spoken = [doubt && where.replace(/\.$/, ''), head, sky.replace(/°F/, ' degrees'), r.why, radar.text.replace(/[()]/g, ', '),
+    this.spoken = [doubt && where.replace(/\.$/, ''), borrowed && borrowed.replace(/ mi from here\.$/, ' miles from here'), head, sky.replace(/°F/, ' degrees'), r.why, radar.text.replace(/[()]/g, ', '),
       next.length && `Next hours${oldNext}: ${next.map(h => `${hour(h)}, ${h.pop === null ? 'unknown' : `${h.pop} percent`}`).join('; ')}`].filter(Boolean).join('. ');
     if (this.reveal) this.ui.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     if (r.kind === 'loading') return; // wait: it grows, and there is nothing to say yet
     this.reveal = false;
-    if (this.aloud) { this.aloud = false; this.say(); }
+    // Said once, so wait for radar too, but not for ever.
+    if (!this.aloud || (radar.loading && now - this.aloud < 15000)) return;
+    if (radar.loading) this.spoken = this.spoken.replace(radar.text, 'Radar has not loaded, so it may be raining');
+    this.aloud = 0; this.say();
   }
 }
