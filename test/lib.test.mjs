@@ -104,6 +104,10 @@ test('offline cache is named after its contents (run `npm run stamp`)', () => {
   const s = stamp(); assert.equal(s.current, s.name);
 });
 
+test('turn is the smaller angle', () => {
+  assert.deepEqual([lib.turn(350, 10), lib.turn(10, 350), lib.turn(-170, 190), lib.turn(0, 180), lib.turn(90, 90)], [20, 20, 0, 180, 0]);
+});
+
 test('progress along the real route', () => {
   const r = JSON.parse(read('osrm-sanjuan-ponce.json')).routes[0];
   const line = r.geometry.coordinates.map(([x, y]) => [y, x]), times = lib.vertexTimes(r);

@@ -11,6 +11,9 @@ export function vertexTimes(route) {
   return cum.map(t => Math.round(t * k));
 }
 
+/** Degrees between two compass directions, 0 to 180. */
+export const turn = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
+
 /** Where a position falls on the route: seconds from the start, and metres off the line. */
 export function progress(line, times, lat, lon) {
   let best = { off: Infinity, sec: 0 };
@@ -21,7 +24,7 @@ export function progress(line, times, lat, lon) {
     const len = dx * dx + dy * dy;
     const f = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
     const off = Math.hypot(ax + dx * f, ay + dy * f);
-    if (off < best.off) best = { off, sec: times[i - 1] + (times[i] - times[i - 1]) * f };
+    if (off < best.off) best = { off, sec: times[i - 1] + (times[i] - times[i - 1]) * f, dir: Math.atan2(dx, dy) * 180 / Math.PI };
   }
   return best;
 }

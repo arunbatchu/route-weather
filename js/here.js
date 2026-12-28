@@ -58,7 +58,7 @@ export class Here {
   }
 
   async open(spot) {
-    const before = this.spot && this.entry?.forecast ? { entry: this.entry, base: this.base } : null;
+    const before = this.spot && this.entry?.forecast ? { entry: this.entry, base: this.entry.origin || this.base } : null;
     this.spot = this.base = spot;
     this.before = before;
     this.mark(spot);
@@ -81,7 +81,10 @@ export class Here {
     if (this.spot && base === this.base) {
       const far = this.before && metres([this.before.base.lon, this.before.base.lat], [base.lon, base.lat]);
       // No signal: a forecast from a few miles back beats none, if it says so.
-      this.entry = !entry.forecast && this.before && far < 15000 ? { ...this.before.entry, error: entry.error, back: far } : entry; await this.render(); }
+      this.entry = !entry.forecast && this.before && far < 15000 
+        // Only the forecast is borrowed. The grid stays this place's own, so a retry asks about here.
+        ? { forecast: this.before.entry.forecast, fetched: this.before.entry.fetched, grid: entry.grid, error: entry.error, back: far, origin: this.before.base }
+        : entry; await this.render(); }
   }
 
   /** Called every few seconds while the page is open. */

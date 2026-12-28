@@ -39,7 +39,7 @@ async function open(o = {}, opts = {}) {
     if (u.host.startsWith('tile.')) return send(blank);
     if (u.host.startsWith('nominatim')) return send(place(u.searchParams.get('q')));
     if (u.host.startsWith('router')) return send(S.osrm);
-    if (u.pathname.startsWith('/points/')) return S.points === null ? send(null) : send({ properties: { ...point.properties, forecastHourly: `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
+    if (u.pathname.startsWith('/points/')) return S.points === null || (S.point && !S.point(1)) ? send(null) : send({ properties: { ...point.properties, forecastHourly: S.point ? S.point(+u.pathname.split('/')[2].split(',')[0]) : `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
     if (u.host === 'api.weather.gov') return send(S.nws(+u.pathname.split('/')[3]));
     if (u.searchParams.get('request') === 'GetCapabilities') return send(S.caps);
     return send(await S.frame(u.searchParams.get('time')));
@@ -194,20 +194,21 @@ Object.assign(cases, {
 
 const at = i => { const c = osrm.routes[0].geometry.coordinates[i]; return { latitude: c[1], longitude: c[0], accuracy: 12 }; };
 /** Playwright cannot set speed, so add it to every fix. */
-const moving = a => a.page.evaluate(() => {
-  const g = navigator.geolocation, add = f => p => f({ timestamp: p.timestamp, coords: { latitude: p.coords.latitude, longitude: p.coords.longitude, accuracy: p.coords.accuracy, speed: 20, heading: 180 } });
+const way = i => { const l = osrm.routes[0].geometry.coordinates, [p, q] = [l[i - 3], l[i + 3]]; return (Math.atan2((q[0] - p[0]) * .95, q[1] - p[1]) * 180 / Math.PI + 360) % 360; };
+const moving = (a, heading) => a.page.evaluate(heading => {
+  const g = navigator.geolocation, add = f => p => f({ timestamp: p.timestamp, coords: { latitude: p.coords.latitude, longitude: p.coords.longitude, accuracy: p.coords.accuracy, speed: 20, heading } });
   const one = g.getCurrentPosition.bind(g), many = g.watchPosition.bind(g);
   g.getCurrentPosition = (f, e, o) => one(add(f), e, o); g.watchPosition = (f, e, o) => many(add(f), e, o);
-});
+}, heading);
 Object.assign(cases, {
   async 'a moving car is followed without a tap, and again after a reload'() {
-    const a = await open({ gps: at(900) }); await a.go(); await moving(a); await a.ctx.setGeolocation(at(905));
+    const a = await open({ gps: at(900) }); await a.go(); await moving(a, way(905)); await a.ctx.setGeolocation(at(905));
     await a.page.clock.runFor(61000);
     await a.page.locator('#next', { hasText: /Next: .*\d+% rain/ }).waitFor({ timeout: 10000 });
     assert.equal(await a.page.locator('#stops .passed').first().isVisible(), false);
     await a.page.reload();
     await a.page.locator('#leave', { hasText: 'to go' }).waitFor({ timeout: 15000 });
-    await a.page.click('#follow'); await moving(a); await a.ctx.setGeolocation(at(915)); await a.page.clock.runFor(61000);
+    await a.page.click('#follow'); await moving(a, way(915)); await a.ctx.setGeolocation(at(915)); await a.page.clock.runFor(61000);
     assert.match(await a.text('#leave'), /^now/); // Stop means stop
     return a;
   },
@@ -286,6 +287,66 @@ Object.assign(cases, {
     const a = await open(); await a.page.evaluate(() => { localStorage['route-rain:trip'] = '{"points":[1],"options":[],"line":[]}'; });
     await a.page.reload();
     await a.page.locator('#form').waitFor(); await a.go();
+    return a;
+  },
+});
+
+// Found by the review of the review's fixes.
+Object.assign(cases, {
+  async 'after signal returns the card asks about here, not the old place'() {
+    const byLat = lat => `https://api.weather.gov/gridpoints/SJU/${Math.round(lat * 1000)}/forecast/hourly`;
+    let down = false;
+    const a = await open({ gps: at(900), point: lat => down ? null : byLat(lat), nws: i => down ? null : fc(i === Math.round(at(900).latitude * 1000) ? [60, 60] : [15, 15]) });
+    await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: '60%' }).waitFor({ timeout: 15000 });
+    down = true; await a.page.click('#follow');
+    for (const [d, miles] of [[.035, '2 mi'], [.07, '5 mi']]) {
+      await a.ctx.setGeolocation({ ...at(900), latitude: at(900).latitude - d });
+      await a.page.locator('#here-body', { hasText: `${miles} from here` }).waitFor({ timeout: 15000 });
+    }
+    down = false; await a.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await a.page.locator('#here-body', { hasText: '15%' }).waitFor({ timeout: 15000 });
+    assert.doesNotMatch(await a.text('#here-body'), /from here/);
+    return a;
+  },
+  async 'the drive home on the same road is not followed as the way there'() {
+    const a = await open({ gps: at(900) }); await a.go(); await moving(a, (way(905) + 180) % 360); await a.ctx.setGeolocation(at(905));
+    await a.page.clock.runFor(61000); await a.page.waitForTimeout(500);
+    assert.equal(await a.text('#follow'), 'Follow drive');
+    await a.page.click('#follow');
+    await a.page.locator('#follow-note', { hasText: 'the other way' }).waitFor({ timeout: 10000 });
+    assert.equal(await a.page.locator('#stops .passed').count(), 0);
+    return a;
+  },
+  async 'following on the mainland says there is no radar, without a flood'() {
+    const a = await open({ gps: { latitude: 28.5, longitude: -81.4, accuracy: 10 } });
+    await a.page.locator('#radar-note', { hasText: 'Latest' }).waitFor({ timeout: 10000 });
+    await a.page.click('#follow');
+    await a.page.locator('#radar-time', { hasText: 'No radar here' }).waitFor({ timeout: 10000 });
+    const n = a.seen.length;
+    for (let i = 1; i < 6; i++) { await a.ctx.setGeolocation({ latitude: 28.5 + i / 100, longitude: -81.4, accuracy: 10 }); await a.page.waitForTimeout(100); }
+    assert.equal(a.seen.slice(n).filter(u => u.host.startsWith('opengeo')).length, 0);
+    return a;
+  },
+  async 'follow restarts cleanly after a rough fix'() {
+    const a = await open({ gps: { ...at(900), accuracy: 5000 } }); await a.go();
+    await a.page.click('#follow');
+    await a.page.locator('#follow-note', { hasText: 'only accurate' }).waitFor({ timeout: 10000 });
+    await a.page.click('#follow'); await a.page.click('#later');
+    await a.page.click('#follow');
+    assert.equal(await a.page.locator('#map-later').isVisible(), false);
+    return a;
+  },
+  async 'a passed pin never hides one ahead; Stop outlives a reload'() {
+    const a = await open({ gps: at(900), nws: i => i <= 3 ? fc([95, 95, 95]) : fc([45, 45, 45]) }); await a.go();
+    await a.page.click('#follow'); await a.page.locator('#next').waitFor();
+    for (let i = 0; i < 4; i++) { await a.page.click('.leaflet-control-zoom-out'); await a.page.waitForTimeout(350); }
+    await a.page.clock.runFor(1000);
+    const shown = await a.page.evaluate(() => [...document.querySelectorAll('.pin:not(.covered) .pop')].map(e => e.classList.contains('passed')));
+    assert.ok(shown.includes(false), 'only passed pins visible');
+    await a.page.click('#follow'); await a.page.reload();
+    await a.page.locator('#stops li').first().waitFor(); await a.page.waitForTimeout(800);
+    assert.equal(await a.text('#follow'), 'Follow drive');
     return a;
   },
 });
@@ -408,7 +469,7 @@ Object.assign(cases, {
 
 let failed = 0;
 const jobs = Object.entries(cases);
-await Promise.all(Array.from({ length: 5 }, async () => {
+await Promise.all(Array.from({ length: 6 }, async () => {
   while (jobs.length) {
     const [name, run] = jobs.shift();
     try { const a = await run(); assert.deepEqual(a.errors, []); await a.close(); console.log('ok   ', name); }

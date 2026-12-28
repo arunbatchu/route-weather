@@ -1,5 +1,5 @@
 import { CONFIG, MIN } from './config.js';
-import { samplePoints, vertexTimes, progress, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
+import { samplePoints, vertexTimes, progress, turn, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
 import { get, pool, store } from './net.js';
 import { Radar } from './radar.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
@@ -85,7 +85,7 @@ async function plan(from, to, picks = [0, 0], quiet = false) {
     const a = from ? await findPlace(from) : await herePlace(), b = await findPlace(to);
     const route = await findRoute(a[picks[0]], b[picks[1]]);
     if (job !== state.job || (quiet && isEditing())) return;
-    const trip = { from, to, hereAt: from ? null : a[0].at, options: [a, b], picks, ...route };
+    const trip = { from, to, hereAt: from ? null : a[0].at, stopped: state.stopped && state.trip?.to === to, options: [a, b], picks, ...route };
     store.set('trip', trip);
     openTrip(trip);
   } catch (e) {
@@ -114,7 +114,7 @@ function editing(on) {
 }
 
 function openTrip(trip) {
-  state.trip = trip; state.rains = null; state.stopped = false;
+  state.trip = trip; state.rains = null; state.stopped = !!trip.stopped;
   state.driveStart = null; state.passedSec = 0; state.offRoute = false;
   trip.entries = trip.points.map(p => cachedEntry(p));
   $('from').value = trip.from; $('to').value = trip.to;
@@ -133,6 +133,11 @@ function openTrip(trip) {
   loadForecasts();
 }
 
+function saveTrip() {
+  const { entries, busy, ...keep } = state.trip;
+  store.set('trip', keep);
+}
+
 function closeTrip() {
   state.job++; idle(); fail('');
   state.trip = null; state.driveStart = null; state.offRoute = false; state.departAt = null;
@@ -146,10 +151,16 @@ function closeTrip() {
 
 const homeRadar = () => radar.setArea([-68.2, 17.2, -64.4, 19.2]);
 
+const outsideRadar = ({ lat, lon }) => coverage([{ lat, lon }], CONFIG.radarExtent) === 'none';
+
 /** Make sure the radar picture includes a spot, along with the route if there is one. */
 function radarAround({ lat, lon }) {
-  const x = CONFIG.radarExtent;
-  if (radar.covers(lat, lon) || lon <= x[0] || lat <= x[1] || lon >= x[2] || lat >= x[3]) return;
+  if (radar.covers(lat, lon)) return;
+  if (outsideRadar({ lat, lon })) {
+    // An empty box makes the radar say it has nothing here. A route keeps its own radar.
+    if (!state.trip && radar.covered) radar.setArea([lon, lat, lon, lat]);
+    return;
+  }
   const b = L.latLngBounds([[lat - 1, lon - 1], [lat + 1, lon + 1]]);
   if (state.trip) b.extend(L.latLngBounds(state.trip.line).pad(.2));
   radar.setArea([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
@@ -182,7 +193,7 @@ async function keepAwake() {
 function follow(on) {
   store.set('follow', on ? Date.now() : null);
   if (state.watch) state.watch();
-  state.watch = null; state.fix = null; state.driveStart = null; state.passedSec = 0; state.offRoute = false; state.lost = '';
+  state.watch = null; state.fix = null; state.driveStart = null; state.passedSec = 0; state.offRoute = false; state.vague = state.wrongWay = false;
   screenLock?.release().catch(() => {}); screenLock = null;
   if (on) {
     state.centered = true; state.departAt = null; state.zoomed = false; state.since = Date.now(); fail('');
@@ -206,8 +217,9 @@ function onFix(fix) {
   if (trip?.times) {
     const p = progress(trip.line, trip.times, fix.lat, fix.lon);
     state.vague = fix.accuracy > 300; // too rough to place on a road: keep the last good position
+    state.wrongWay = fix.heading !== null && turn(fix.heading, p.dir) > 120;
     state.offRoute = !state.vague && p.off > 400 + fix.accuracy;
-    if (!state.vague && !state.offRoute) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; }
+    if (!state.vague && !state.offRoute && !state.wrongWay) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; }
   }
   here.move(fix);
   radarAround(fix);
@@ -225,8 +237,11 @@ function followNote() {
     if (quiet > 30000) {
       text = state.fix ? `Lost your location ${ago(quiet)}. The dot and times may be behind.` : 'Still looking for your location.';
       if (state.fix) here.mark(state.fix, true);
-    } else if (state.trip && state.vague) text = `Your location is only accurate to ${accuracyText(state.fix.accuracy)}, so the times are not following you.`;
+    } else if (!state.fix) text = '';
+    else if (state.trip && state.vague) text = `Your location is only accurate to ${accuracyText(state.fix.accuracy)}, so the times are not following you.`;
     else if (state.trip && state.offRoute) text = 'You are off this route, so its times are not following you. Tap “New route from where I am”.';
+    else if (state.trip && state.wrongWay) text = 'You are driving this route the other way, so its times are not following you. Tap Change to set where you are going.';
+    else if (outsideRadar(state.fix)) text = 'You are outside the radar layer. The map cannot show rain here.';
   }
   $('follow-note').textContent = text; $('follow-note').hidden = !text;
 }
@@ -290,7 +305,7 @@ function drawRoute() {
 function declutter(rains = state.rains) {
   if (!rains || !pins.length || !map.hasLayer(routeLayer)) return;
   state.rains = rains;
-  const kept = [], rank = r => r.pop ?? 101;
+  const kept = [], rank = r => r.kind === 'passed' ? -1 : r.pop ?? 101;
   for (const i of rains.map((_, i) => i).sort((a, b) => rank(rains[b]) - rank(rains[a]) || a - b)) {
     const p = map.latLngToContainerPoint(pins[i].getLatLng());
     const hide = kept.some(k => Math.abs(k.x - p.x) < 42 && Math.abs(k.y - p.y) < 28);
@@ -353,7 +368,7 @@ function render() {
   // Points behind the car no longer matter; keep their numbering.
   const ahead = rains.map((r, i) => passed(i) ? { kind: 'passed', pop: null } : r);
   if (nextUp >= 0) $('next').textContent = `Next: ${nameOf(nextUp)}, ${at(times[nextUp], nextUp)}, ${rains[nextUp].pop === null ? 'rain chance unknown' : `${rains[nextUp].pop}% rain`}`;
-  declutter(rains);
+  declutter(ahead);
   const s = summarize(ahead), head = el('strong'), notes = [];
   if (s.max) head.textContent = `${s.missing || s.loading ? 'Highest known' : 'Highest'} rain chance ${s.max.pop}%, ${s.max.i === 0 ? 'at the start' : s.max.i === last ? 'at the end' : `on ${nameOf(s.max.i)}`}, ${at(times[s.max.i], s.max.i)}`;
   else head.textContent = s.loading ? 'Getting the forecast…' : 'Rain chance unknown for this drive';
@@ -396,7 +411,10 @@ $('cancel').onclick = () => {
 };
 $('reroute').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]]);
 $('here-btn').onclick = weatherHere;
-$('follow').onclick = () => { state.stopped = !!state.watch; follow(!state.watch); };
+$('follow').onclick = () => { 
+  state.stopped = !!state.watch;
+  if (state.trip) { state.trip.stopped = state.stopped; saveTrip(); } // "stop" outlives a reload
+  follow(!state.watch); };
 $('recenter').onclick = () => { state.centered = true; $('recenter').hidden = true; if (state.fix) onFix(state.fix); };
 map.on('dragstart', () => { if (state.watch) { state.centered = false; $('recenter').hidden = false; } });
 const setStep = n => { state.departAt = stepToTime(Math.max(0, Math.min(96, n)), Date.now()); render(); };
@@ -437,10 +455,11 @@ async function freshenStart(returning = false) {
   const fix = await quietFix();
   if (!fix || !idleNow()) return;
   const p = progress(trip.line, trip.times, fix.lat, fix.lon);
-  if (fix.moving && fix.accuracy <= 300 && p.off < 200) return follow(true);
+  // Same road, same direction: not the drive home, and not a road that crosses this one.
+  if (fix.moving && fix.heading !== null && fix.accuracy <= 300 && p.off < 200 && turn(fix.heading, p.dir) < 60) return follow(true);
   if (!returning || !trip.hereAt || Date.now() - trip.hereAt < 3 * MIN) return;
   if (map.distance([fix.lat, fix.lon], trip.line[0]) > 500 + fix.accuracy) plan('', trip.to, [0, trip.picks[1]], true);
-  else { trip.hereAt = fix.at; const { entries, busy, ...keep } = trip; store.set('trip', keep); render(); }
+  else { trip.hereAt = fix.at; saveTrip(); render(); }
 }
 
 let hiddenAt = Date.now();
@@ -471,7 +490,7 @@ if (saved?.points && saved.options && saved.line) {
 }
 if (opened) {
   // Reloaded mid-drive (Android does this to save memory): carry on following.
-  if (Date.now() - (store.get('follow') || 0) < 30 * MIN) allowed().then(ok => { if (ok && !state.watch) follow(true); });
+  if (!state.stopped && Date.now() - (store.get('follow') || 0) < 30 * MIN) allowed().then(ok => { if (ok && !state.watch) follow(true); });
   else freshenStart(true);
 }
 else homeRadar();
