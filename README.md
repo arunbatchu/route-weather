@@ -1,1 +1,50 @@
-# route-weather
+# Route Rain
+
+Radar and hourly rain chance along a drive. A static page that installs on a phone.
+No backend, no keys, no build step.
+
+## Put it on GitHub Pages
+
+1. Push this folder to a repository. On a free GitHub plan it must be public.
+2. Settings → Pages → Deploy from a branch → `main`, `/ (root)`.
+3. Open the address in Chrome on the phone, then menu → Add to Home screen → Install.
+
+## Run and test
+
+```bash
+npm start              # http://localhost:8080
+npm test               # logic, against recorded responses
+npm run test:browser   # Pixel-size browser, breaking one service at a time (needs Playwright)
+```
+
+## How it avoids implying "dry"
+
+| What the service does | What the app does |
+| --- | --- |
+| NOAA radar answers a missing frame with HTTP 200 and a fully clear image | Requests only times on the published list, checks the pixels, labels clear frames "empty frame" |
+| NOAA radar substitutes the nearest frame for a time it lacks | Same: never asks for an unlisted time |
+| Radar cannot tell "no rain" from "no coverage" | Says so under the map |
+| NWS sends 502 errors that browsers may cache for up to 24 hours | Retries skip the browser cache |
+| NWS rain chance can be null | Shows "?", never 0% |
+| OSRM reports success after moving an endpoint across an ocean | Rejects endpoints moved more than 2 km |
+
+Limits are in `js/config.js`: radar is old after 10 minutes, a forecast after 12 hours since
+NWS issued it or 1 hour since this phone last checked it.
+
+## Services
+
+All are free and shared; each address is in `js/config.js`.
+
+- **Place search: Nominatim.** Read the [usage policy](https://operations.osmfoundation.org/policies/nominatim/)
+  before sharing this app. At most 1 request a second across *all* users, no search-as-you-type,
+  attribution required, moderate use only. The app searches only on submit and keeps the answers.
+  For more than a few users, switch provider.
+- **Map: OpenStreetMap tiles.** [Policy](https://operations.osmfoundation.org/policies/tiles/): no prefetching or offline download.
+- **Routes: OSRM demo server.** Light use, no uptime promise. Drive times ignore traffic.
+- **Forecast: api.weather.gov.** US and territories only.
+- **Radar: NOAA MRMS**, layer `carib_bref_qcd`, 10–25°N, 60–90°W. Mainland routes get forecasts but no radar.
+
+What you type goes to Nominatim, the route's ends to OSRM, and points along it to NWS.
+The app itself keeps the last route and forecasts on the phone only.
+
+Leaflet 1.9.4 is bundled under its BSD licence (`vendor/leaflet/LICENSE`).

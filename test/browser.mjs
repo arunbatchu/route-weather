@@ -1,0 +1,153 @@
+// Runs the app at Pixel size against recorded responses, breaking one thing at a time.
+// Needs Playwright. No live service is contacted.
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+
+const root = new URL('../', import.meta.url), fx = f => readFileSync(new URL(`fixtures/${f}`, import.meta.url));
+const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 'image/png', webmanifest: 'application/manifest+json' };
+const server = createServer(async (q, r) => {
+  // Served under a subfolder, as GitHub Pages does.
+  let p = new URL(q.url, 'http://x').pathname.replace('/route-weather/', '') || 'index.html';
+  try { const b = await readFile(new URL(p, root)); r.writeHead(200, { 'content-type': types[p.split('.').pop()] || 'text/plain' }).end(b); } catch { r.writeHead(404).end(); }
+}).listen(0);
+const base = `http://localhost:${server.address().port}/route-weather/`;
+
+const osrm = JSON.parse(fx('osrm-sanjuan-ponce.json')), point = JSON.parse(fx('nws-point-ponce.json')), hourly = JSON.parse(fx('nws-hourly-sju.json'));
+const caps = fx('radar-capabilities.xml').toString(), frame = fx('radar-frame.png'), blank = fx('radar-blank.png');
+const NOW = Date.parse('2026-12-28T16:51:00Z');
+const cors = { 'access-control-allow-origin': '*' };
+osrm.waypoints ??= [{ distance: 5 }, { distance: 5 }];
+const place = name => [{ lat: '18.4655', lon: '-66.1057', category: 'place', name, display_name: `${name}, Puerto Rico` }];
+const period = (h, pop) => ({ startTime: new Date(NOW - 51 * 6e4 + h * 36e5).toISOString(), endTime: new Date(NOW - 51 * 6e4 + (h + 1) * 36e5).toISOString(), probabilityOfPrecipitation: { value: pop }, shortForecast: 'Test' });
+const fc = (pops, updated = NOW - 36e5) => ({ properties: { updateTime: new Date(updated).toISOString(), periods: pops.map((p, h) => period(h, p)) } });
+
+const browser = await chromium.launch();
+async function open(o = {}, opts = {}) {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce', serviceWorkers: opts.sw ? 'allow' : 'block' });
+  const page = await ctx.newPage(), seen = [], errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.clock.install({ time: o.now ?? NOW });
+  const S = { nws: () => hourly, caps, frame: () => frame, osrm, ...o };
+  let grid = 0;
+  await ctx.route(u => u.hostname !== 'localhost', async r => {
+    const u = new URL(r.request().url()); seen.push(u);
+    const send = v => v == null ? r.fulfill({ status: 502, body: 'down' }) : r.fulfill({ status: 200, headers: { ...cors, 'content-type': Buffer.isBuffer(v) ? 'image/png' : 'application/json' }, body: Buffer.isBuffer(v) || typeof v === 'string' ? v : JSON.stringify(v) });
+    if (u.host.startsWith('tile.')) return send(blank);
+    if (u.host.startsWith('nominatim')) return send(place(u.searchParams.get('q')));
+    if (u.host.startsWith('router')) return send(S.osrm);
+    if (u.pathname.startsWith('/points/')) return S.points === null ? send(null) : send({ properties: { ...point.properties, forecastHourly: `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
+    if (u.host === 'api.weather.gov') return send(S.nws(+u.pathname.split('/')[3]));
+    if (u.searchParams.get('request') === 'GetCapabilities') return send(S.caps);
+    return send(S.frame(u.searchParams.get('time')));
+  });
+  // Retry back-off runs on the fake clock; keep it moving.
+  let busy = false; const pump = setInterval(() => { if (!busy) { busy = true; page.clock.runFor(200).catch(() => {}).finally(() => { busy = false; }); } }, 50);
+  await page.goto(base);
+  const text = id => page.locator(id).innerText();
+  return { page, ctx, S, seen, errors, text, close: () => { clearInterval(pump); return ctx.close(); },
+    async go() { await page.fill('#from', 'Old San Juan'); await page.fill('#to', 'Ponce'); await page.click('#go'); await page.waitForFunction(() => !document.querySelector('#trip').hidden && !document.querySelector('#refresh').disabled && !document.querySelector('.loading') && !/Loading/.test(document.querySelector('#radar-time').textContent), null, { timeout: 25000 }); } };
+}
+
+const cases = {
+  async 'normal route with the recorded San Juan forecast'() {
+    const a = await open(); await a.go();
+    assert.equal(await a.page.locator('#stops li').count(), 11);
+    assert.match(await a.text('#summary'), /Highest rain chance \d+%/);
+    assert.equal(await a.page.locator('#stops .missing').count(), 0);
+    assert.match(await a.text('#radar-time'), /12:48\sPM AST/);
+    assert.equal(await a.page.locator('#radar-warn').isVisible(), false);
+    assert.equal(await a.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const asked = a.seen.map(u => u.searchParams.get('time')).filter(Boolean);
+    assert.ok(asked.length && asked.every(t => a.S.caps.includes(t)), 'asked for an unpublished radar time');
+    return a;
+  },
+  async 'departure slider moves each point to its own arrival hour'() {
+    const a = await open({ nws: () => fc([10, 20, 30, 40, 50, 60]) }); await a.go();
+    const pops = () => a.page.locator('#stops .pop').allInnerTexts();
+    const p0 = await pops(); assert.equal(p0[0], '10%'); assert.equal(p0[10], '30%'); // 12:51 -> 2:29
+    const before = a.seen.length;
+    await a.page.locator('#slider').fill('5'); // 2:00 PM
+    assert.match(await a.text('#leave'), /2:00\sPM AST/);
+    const p1 = await pops(); assert.equal(p1[0], '30%'); assert.equal(p1[10], '40%');
+    assert.equal(a.seen.filter(u => u.host === 'api.weather.gov').length, a.seen.slice(0, before).filter(u => u.host === 'api.weather.gov').length);
+    await a.page.locator('#slider').fill('96'); // past the end of this forecast
+    assert.match(await a.text('#summary'), /unknown[\s\S]*may be raining/);
+    return a;
+  },
+  async 'NWS completely down'() {
+    const a = await open({ points: null }); await a.go();
+    assert.match(await a.text('#summary'), /Rain chance unknown for this drive/);
+    assert.equal(await a.page.locator('#stops .missing').count(), 11);
+    assert.doesNotMatch(await a.text('#stops'), /\d%/);
+    return a;
+  },
+  async 'some points missing, some null'() {
+    const a = await open({ nws: i => i === 2 ? null : i === 5 ? fc([null, null, null]) : fc([0, 0, 0]) }); await a.go();
+    assert.match(await a.text('#summary'), /Highest known rain chance 0%[\s\S]*No forecast for 2 of 11 points/);
+    return a;
+  },
+  async 'old forecast'() {
+    const a = await open({ nws: () => fc([5, 5, 5], NOW - 20 * 36e5) }); await a.go();
+    assert.match(await a.text('#summary'), /11 of 11 points use an old forecast/);
+    assert.match(await a.text('#stops'), /Forecast issued 20 h ago/);
+    return a;
+  },
+  async 'radar list down'() {
+    const a = await open({ caps: null }); await a.go();
+    assert.match(await a.text('#radar-warn'), /cannot show whether it is raining/);
+    return a;
+  },
+  async 'radar images down'() {
+    const a = await open({ frame: () => null }); await a.go();
+    assert.match(await a.text('#radar-warn'), /No radar images loaded/);
+    return a;
+  },
+  async 'newest radar image is clear'() {
+    const a = await open({ frame: t => t.includes('16:48') ? blank : frame }); await a.go();
+    assert.match(await a.text('#radar-warn'), /can mean no rain or no data/);
+    assert.match(await a.text('#radar-note'), /empty frame/);
+    return a;
+  },
+  async 'radar feed frozen'() {
+    const a = await open({ now: NOW + 40 * 6e4 }); await a.go();
+    assert.match(await a.text('#radar-warn'), /Old radar: the newest image is from 4\d min ago/);
+    return a;
+  },
+  async 'no road route'() {
+    const a = await open({ osrm: { ...osrm, waypoints: [{ distance: 5 }, { distance: 6e6 }] } });
+    await a.page.fill('#from', 'San Juan'); await a.page.fill('#to', 'Madrid'); await a.page.click('#go');
+    await a.page.locator('#error').waitFor({ timeout: 15000 });
+    assert.match(await a.text('#error'), /no road route to “Madrid”/);
+    return a;
+  },
+  async 'reopened offline later: saved forecast shown as old, app still loads'() {
+    const a = await open({ nws: () => fc(Array(30).fill(25)) }, { sw: true }); await a.go();
+    await a.page.evaluate(() => navigator.serviceWorker.ready);
+    await a.page.waitForFunction(async () => (await caches.keys()).length > 0 && !!(await (await caches.open('route-rain-v1')).match('js/app.js')));
+    a.S.caps = null; a.S.points = null; a.S.nws = () => null; a.S.frame = () => null;
+    await a.page.clock.setSystemTime(NOW + 3 * 36e5);
+    await a.ctx.setOffline(true);
+    await a.page.reload();
+    await a.page.locator('#stops .stale').first().waitFor({ timeout: 15000 });
+    assert.match(await a.text('#stops'), /Saved copy, last checked 3 h ago/);
+    await a.page.locator('#radar-warn').waitFor({ timeout: 20000 });
+    return a;
+  },
+};
+
+let failed = 0;
+const jobs = Object.entries(cases);
+await Promise.all(Array.from({ length: 3 }, async () => {
+  while (jobs.length) {
+    const [name, run] = jobs.shift();
+    try { const a = await run(); assert.deepEqual(a.errors, []); await a.close(); console.log('ok   ', name); }
+    catch (e) { failed++; console.log('FAIL ', name, '\n     ', e.message.split('\n').slice(0, 12).join('\n      ')); }
+  }
+}));
+await browser.close(); server.close();
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);

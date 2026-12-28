@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="UTF-8"?><WMS_Capabilities version="1.3.0" updateSequence="18587" xmlns="http://www.opengis.net/wms" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.opengis.net/wms https://opengeo.ncep.noaa.gov/geoserver/schemas/wms/1.3.0/capabilities_1_3_0.xsd">
+  <Service>
+    <Name>WMS</Name>
+    <Title/>
+    <Abstract/>
+    <KeywordList/>
+    <OnlineResource xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/"/>
+    <ContactInformation>
+      <ContactPersonPrimary>
+        <ContactPerson/>
+        <ContactOrganization/>
+      </ContactPersonPrimary>
+      <ContactPosition/>
+      <ContactAddress>
+        <AddressType/>
+        <Address/>
+        <City/>
+        <StateOrProvince/>
+        <PostCode/>
+        <Country/>
+      </ContactAddress>
+      <ContactVoiceTelephone/>
+      <ContactFacsimileTelephone/>
+      <ContactElectronicMailAddress/>
+    </ContactInformation>
+    <Fees>none</Fees>
+    <AccessConstraints>none</AccessConstraints>
+  </Service>
+  <Capability>
+    <Request>
+      <GetCapabilities>
+        <Format>text/xml</Format>
+        <DCPType>
+          <HTTP>
+            <Get>
+              <OnlineResource xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?SERVICE=WMS&amp;"/>
+            </Get>
+            <Post>
+              <OnlineResource xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?SERVICE=WMS&amp;"/>
+            </Post>
+          </HTTP>
+        </DCPType>
+      </GetCapabilities>
+      <GetMap>
+        <Format>image/png</Format>
+        <Format>application/atom+xml</Format>
+        <Format>application/json;type=geojson</Format>
+        <Format>application/json;type=topojson</Format>
+        <Format>application/json;type=utfgrid</Format>
+        <Format>application/pdf</Format>
+        <Format>application/rss+xml</Format>
+        <Format>application/vnd.google-earth.kml+xml</Format>
+        <Format>application/vnd.google-earth.kml+xml;mode=networklink</Format>
+        <Format>application/vnd.google-earth.kmz</Format>
+        <Format>application/vnd.mapbox-vector-tile</Format>
+        <Format>image/geotiff</Format>
+        <Format>image/geotiff8</Format>
+        <Format>image/gif</Format>
+        <Format>image/jpeg</Format>
+        <Format>image/png; mode=8bit</Format>
+        <Format>image/svg+xml</Format>
+        <Format>image/tiff</Format>
+        <Format>image/tiff8</Format>
+        <Format>image/vnd.jpeg-png</Format>
+        <Format>image/vnd.jpeg-png8</Format>
+        <Format>text/html; subtype=openlayers</Format>
+        <Format>text/html; subtype=openlayers2</Format>
+        <Format>text/html; subtype=openlayers3</Format>
+        <DCPType>
+          <HTTP>
+            <Get>
+              <OnlineResource xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?SERVICE=WMS&amp;"/>
+            </Get>
+          </HTTP>
+        </DCPType>
+      </GetMap>
+      <GetFeatureInfo>
+        <Format>text/plain</Format>
+        <Format>application/vnd.ogc.gml</Format>
+        <Format>text/xml</Format>
+        <Format>application/vnd.ogc.gml/3.1.1</Format>
+        <Format>text/xml; subtype=gml/3.1.1</Format>
+        <Format>text/html</Format>
+        <Format>application/json</Format>
+        <DCPType>
+          <HTTP>
+            <Get>
+              <OnlineResource xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?SERVICE=WMS&amp;"/>
+            </Get>
+          </HTTP>
+        </DCPType>
+      </GetFeatureInfo>
+    </Request>
+    <Exception>
+      <Format>XML</Format>
+      <Format>INIMAGE</Format>
+      <Format>BLANK</Format>
+      <Format>JSON</Format>
+    </Exception>
+    <Layer>
+      <Title/>
+      <Abstract/>
+      <!--Limited list of EPSG projections:-->
+      <CRS>EPSG:3857</CRS>
+      <CRS>EPSG:4326</CRS>
+      <CRS>EPSG:4269</CRS>
+      <CRS>CRS:84</CRS>
+      <EX_GeographicBoundingBox>
+        <westBoundLongitude>-90.0</westBoundLongitude>
+        <eastBoundLongitude>-60.0000006705523</eastBoundLongitude>
+        <southBoundLatitude>10.0000003352761</southBoundLatitude>
+        <northBoundLatitude>25.0</northBoundLatitude>
+      </EX_GeographicBoundingBox>
+      <BoundingBox CRS="CRS:84" minx="-90.0" miny="10.0000003352761" maxx="-60.0000006705523" maxy="25.0"/>
+      <Layer queryable="1" opaque="0">
+        <Name>carib_bref_qcd</Name>
+        <Title>carib_bref_qcd</Title>
+        <Abstract>Quality Controlled 1km x 1km PUERTO RICO Radar Base Reflectivity. This data is provided Multi-Radar-Multi-Sensor (MRMS) algorithm.</Abstract>
+        <KeywordList>
+          <Keyword>carib_bref_qcd</Keyword>
+          <Keyword>WCS</Keyword>
+          <Keyword>ImageMosaic</Keyword>
+        </KeywordList>
+        <CRS>EPSG:4326</CRS>
+        <CRS>CRS:84</CRS>
+        <EX_GeographicBoundingBox>
+          <westBoundLongitude>-90.0</westBoundLongitude>
+          <eastBoundLongitude>-60.0000006705523</eastBoundLongitude>
+          <southBoundLatitude>10.0000003352761</southBoundLatitude>
+          <northBoundLatitude>25.0</northBoundLatitude>
+        </EX_GeographicBoundingBox>
+        <BoundingBox CRS="CRS:84" minx="-90.0" miny="10.0000003352761" maxx="-60.0000006705523" maxy="25.0"/>
+        <BoundingBox CRS="EPSG:4326" minx="10.0000003352761" miny="-90.0" maxx="25.0" maxy="-60.0000006705523"/>
+        <Dimension name="time" default="2026-12-28T16:48:55Z" units="ISO8601" nearestValue="1">2026-12-28T14:50:58.000Z,2026-12-28T14:52:55.000Z,2026-12-28T14:54:56.000Z,2026-12-28T14:56:57.000Z,2026-12-28T14:58:59.000Z,2026-12-28T15:00:55.000Z,2026-12-28T15:02:57.000Z,2026-12-28T15:04:58.000Z,2026-12-28T15:06:59.000Z,2026-12-28T15:08:56.000Z,2026-12-28T15:10:58.000Z,2026-12-28T15:12:59.000Z,2026-12-28T15:14:56.000Z,2026-12-28T15:16:57.000Z,2026-12-28T15:18:59.000Z,2026-12-28T15:20:55.000Z,2026-12-28T15:22:56.000Z,2026-12-28T15:24:57.000Z,2026-12-28T15:26:59.000Z,2026-12-28T15:28:55.000Z,2026-12-28T15:30:56.000Z,2026-12-28T15:32:57.000Z,2026-12-28T15:34:59.000Z,2026-12-28T15:36:55.000Z,2026-12-28T15:38:56.000Z,2026-12-28T15:40:57.000Z,2026-12-28T15:42:58.000Z,2026-12-28T15:44:55.000Z,2026-12-28T15:46:56.000Z,2026-12-28T15:48:58.000Z,2026-12-28T15:50:55.000Z,2026-12-28T15:52:56.000Z,2026-12-28T15:54:57.000Z,2026-12-28T15:56:54.000Z,2026-12-28T15:58:55.000Z,2026-12-28T16:00:57.000Z,2026-12-28T16:02:58.000Z,2026-12-28T16:04:55.000Z,2026-12-28T16:06:55.000Z,2026-12-28T16:08:57.000Z,2026-12-28T16:10:59.000Z,2026-12-28T16:12:55.000Z,2026-12-28T16:14:56.000Z,2026-12-28T16:16:57.000Z,2026-12-28T16:18:58.000Z,2026-12-28T16:20:55.000Z,2026-12-28T16:22:57.000Z,2026-12-28T16:24:58.000Z,2026-12-28T16:26:55.000Z,2026-12-28T16:28:56.000Z,2026-12-28T16:30:57.000Z,2026-12-28T16:32:58.000Z,2026-12-28T16:34:55.000Z,2026-12-28T16:36:56.000Z,2026-12-28T16:38:58.000Z,2026-12-28T16:40:59.000Z,2026-12-28T16:42:55.000Z,2026-12-28T16:44:57.000Z,2026-12-28T16:46:59.000Z,2026-12-28T16:48:55.000Z</Dimension>
+        <DataURL>
+          <Format>text/plain</Format>
+          <OnlineResource xlink:type="simple" xlink:href="https://mrms.ncep.noaa.gov/data/RIDGEII/L2/CARIB/BREF_QCD"/>
+        </DataURL>
+        <Style>
+          <Name>radar_reflectivity</Name>
+          <Title>A boring default style</Title>
+          <Abstract>A sample style for rasters</Abstract>
+          <LegendURL width="500" height="30">
+            <Format>image/png</Format>
+            <OnlineResource xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?service=WMS&amp;version=1.3.0&amp;request=GetLegendGraphic&amp;format=image%2Fpng&amp;width=500&amp;height=30&amp;layer=carib_bref_qcd"/>
+          </LegendURL>
+        </Style>
+      </Layer>
+      <Layer queryable="1" opaque="0">
+        <Name>carib_cref_qcd</Name>
+        <Title>carib_cref_qcd</Title>
+        <Abstract>Quality Controlled 1km x 1km PUERTO RICO Radar Composite Reflectivity. This data is provided Multi-Radar-Multi-Sensor (MRMS) algorithm.</Abstract>
+        <KeywordList>
+          <Keyword>carib_cref_qcd</Keyword>
+          <Keyword>WCS</Keyword>
+          <Keyword>ImageMosaic</Keyword>
+        </KeywordList>
+        <CRS>EPSG:4326</CRS>
+        <CRS>CRS:84</CRS>
+        <EX_GeographicBoundingBox>
+          <westBoundLongitude>-90.0</westBoundLongitude>
+          <eastBoundLongitude>-60.0000006705523</eastBoundLongitude>
+          <southBoundLatitude>10.0000003352761</southBoundLatitude>
+          <northBoundLatitude>25.0</northBoundLatitude>
+        </EX_GeographicBoundingBox>
+        <BoundingBox CRS="CRS:84" minx="-90.0" miny="10.0000003352761" maxx="-60.0000006705523" maxy="25.0"/>
+        <BoundingBox CRS="EPSG:4326" minx="10.0000003352761" miny="-90.0" maxx="25.0" maxy="-60.0000006705523"/>
+        <Dimension name="time" default="2026-12-28T16:48:55Z" units="ISO8601" nearestValue="1">2026-12-28T14:50:58.000Z,2026-12-28T14:52:55.000Z,2026-12-28T14:54:56.000Z,2026-12-28T14:56:57.000Z,2026-12-28T14:58:59.000Z,2026-12-28T15:00:55.000Z,2026-12-28T15:02:57.000Z,2026-12-28T15:04:58.000Z,2026-12-28T15:06:54.000Z,2026-12-28T15:08:56.000Z,2026-12-28T15:10:58.000Z,2026-12-28T15:12:59.000Z,2026-12-28T15:14:56.000Z,2026-12-28T15:16:57.000Z,2026-12-28T15:18:54.000Z,2026-12-28T15:20:55.000Z,2026-12-28T15:22:56.000Z,2026-12-28T15:24:57.000Z,2026-12-28T15:26:59.000Z,2026-12-28T15:28:55.000Z,2026-12-28T15:30:56.000Z,2026-12-28T15:32:57.000Z,2026-12-28T15:34:59.000Z,2026-12-28T15:36:55.000Z,2026-12-28T15:38:56.000Z,2026-12-28T15:40:57.000Z,2026-12-28T15:42:58.000Z,2026-12-28T15:44:55.000Z,2026-12-28T15:46:56.000Z,2026-12-28T15:48:58.000Z,2026-12-28T15:50:55.000Z,2026-12-28T15:52:56.000Z,2026-12-28T15:54:57.000Z,2026-12-28T15:56:54.000Z,2026-12-28T15:58:55.000Z,2026-12-28T16:00:57.000Z,2026-12-28T16:02:58.000Z,2026-12-28T16:04:55.000Z,2026-12-28T16:06:55.000Z,2026-12-28T16:08:57.000Z,2026-12-28T16:10:59.000Z,2026-12-28T16:12:55.000Z,2026-12-28T16:14:56.000Z,2026-12-28T16:16:57.000Z,2026-12-28T16:18:58.000Z,2026-12-28T16:20:55.000Z,2026-12-28T16:22:57.000Z,2026-12-28T16:24:58.000Z,2026-12-28T16:26:55.000Z,2026-12-28T16:28:56.000Z,2026-12-28T16:30:57.000Z,2026-12-28T16:32:58.000Z,2026-12-28T16:34:55.000Z,2026-12-28T16:36:56.000Z,2026-12-28T16:38:58.000Z,2026-12-28T16:40:59.000Z,2026-12-28T16:42:55.000Z,2026-12-28T16:44:57.000Z,2026-12-28T16:46:54.000Z,2026-12-28T16:48:55.000Z</Dimension>
+        <DataURL>
+          <Format>text/plain</Format>
+          <OnlineResource xlink:type="simple" xlink:href="https://mrms.ncep.noaa.gov/data/RIDGEII/L2/CARIB/CREF_QCD"/>
+        </DataURL>
+        <Style>
+          <Name>radar_reflectivity</Name>
+          <Title>A boring default style</Title>
+          <Abstract>A sample style for rasters</Abstract>
+          <LegendURL width="500" height="30">
+            <Format>image/png</Format>
+            <OnlineResource xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?service=WMS&amp;version=1.3.0&amp;request=GetLegendGraphic&amp;format=image%2Fpng&amp;width=500&amp;height=30&amp;layer=carib_cref_qcd"/>
+          </LegendURL>
+        </Style>
+      </Layer>
+      <Layer queryable="1" opaque="0">
+        <Name>carib_neet_v18</Name>
+        <Title>carib_neet_v18</Title>
+        <Abstract>1km x 1km PUERTO RICO Radar Enhanced Echo Tops. This data is provided Multi-Radar-Multi-Sensor (MRMS) algorithm.</Abstract>
+        <KeywordList>
+          <Keyword>carib_neet_v18</Keyword>
+          <Keyword>WCS</Keyword>
+          <Keyword>ImageMosaic</Keyword>
+        </KeywordList>
+        <CRS>EPSG:4326</CRS>
+        <CRS>CRS:84</CRS>
+        <EX_GeographicBoundingBox>
+          <westBoundLongitude>-90.0</westBoundLongitude>
+          <eastBoundLongitude>-60.0000006705523</eastBoundLongitude>
+          <southBoundLatitude>10.0000003352761</southBoundLatitude>
+          <northBoundLatitude>25.0</northBoundLatitude>
+        </EX_GeographicBoundingBox>
+        <BoundingBox CRS="CRS:84" minx="-90.0" miny="10.0000003352761" maxx="-60.0000006705523" maxy="25.0"/>
+        <BoundingBox CRS="EPSG:4326" minx="10.0000003352761" miny="-90.0" maxx="25.0" maxy="-60.0000006705523"/>
+        <Dimension name="time" default="2026-12-28T16:48:56Z" units="ISO8601" nearestValue="1">2026-12-28T14:50:56.000Z,2026-12-28T14:52:57.000Z,2026-12-28T14:54:57.000Z,2026-12-28T14:56:57.000Z,2026-12-28T14:58:58.000Z,2026-12-28T15:00:58.000Z,2026-12-28T15:02:58.000Z,2026-12-28T15:04:54.000Z,2026-12-28T15:06:54.000Z,2026-12-28T15:08:54.000Z,2026-12-28T15:10:55.000Z,2026-12-28T15:12:55.000Z,2026-12-28T15:14:56.000Z,2026-12-28T15:16:56.000Z,2026-12-28T15:18:56.000Z,2026-12-28T15:20:56.000Z,2026-12-28T15:22:57.000Z,2026-12-28T15:24:57.000Z,2026-12-28T15:26:58.000Z,2026-12-28T15:28:58.000Z,2026-12-28T15:30:58.000Z,2026-12-28T15:32:59.000Z,2026-12-28T15:34:59.000Z,2026-12-28T15:36:59.000Z,2026-12-28T15:38:54.000Z,2026-12-28T15:40:55.000Z,2026-12-28T15:42:55.000Z,2026-12-28T15:44:55.000Z,2026-12-28T15:46:56.000Z,2026-12-28T15:48:56.000Z,2026-12-28T15:50:56.000Z,2026-12-28T15:52:57.000Z,2026-12-28T15:54:57.000Z,2026-12-28T15:56:58.000Z,2026-12-28T15:58:58.000Z,2026-12-28T16:00:58.000Z,2026-12-28T16:02:59.000Z,2026-12-28T16:04:54.000Z,2026-12-28T16:06:54.000Z,2026-12-28T16:08:55.000Z,2026-12-28T16:10:55.000Z,2026-12-28T16:12:55.000Z,2026-12-28T16:14:56.000Z,2026-12-28T16:16:56.000Z,2026-12-28T16:18:56.000Z,2026-12-28T16:20:57.000Z,2026-12-28T16:22:57.000Z,2026-12-28T16:24:57.000Z,2026-12-28T16:26:58.000Z,2026-12-28T16:28:58.000Z,2026-12-28T16:30:58.000Z,2026-12-28T16:32:59.000Z,2026-12-28T16:34:54.000Z,2026-12-28T16:36:54.000Z,2026-12-28T16:38:55.000Z,2026-12-28T16:40:55.000Z,2026-12-28T16:42:56.000Z,2026-12-28T16:44:56.000Z,2026-12-28T16:46:56.000Z,2026-12-28T16:48:56.000Z</Dimension>
+        <DataURL>
+          <Format>text/plain</Format>
+          <OnlineResource xlink:type="simple" xlink:href="https://mrms.ncep.noaa.gov/data/RIDGEII/L2/CARIB/NEET_V18"/>
+        </DataURL>
+        <Style>
+          <Name>radar_echo_tops</Name>
+          <Title>A boring default style</Title>
+          <Abstract>A sample style for rasters</Abstract>
+          <LegendURL width="500" height="30">
+            <Format>image/png</Format>
+            <OnlineResource xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?service=WMS&amp;version=1.3.0&amp;request=GetLegendGraphic&amp;format=image%2Fpng&amp;width=500&amp;height=30&amp;layer=carib_neet_v18"/>
+          </LegendURL>
+        </Style>
+      </Layer>
+      <Layer queryable="1" opaque="0">
+        <Name>carib_pcpn_typ</Name>
+        <Title>carib_pcpn_typ</Title>
+        <Abstract>1km x 1km PUERTO RICO Radar Precipitation Type. This data is provided Multi-Radar-Multi-Sensor (MRMS) algorithm.</Abstract>
+        <KeywordList>
+          <Keyword>carib_pcpn_typ</Keyword>
+          <Keyword>WCS</Keyword>
+          <Keyword>ImageMosaic</Keyword>
+        </KeywordList>
+        <CRS>EPSG:4326</CRS>
+        <CRS>CRS:84</CRS>
+        <EX_GeographicBoundingBox>
+          <westBoundLongitude>-90.0</westBoundLongitude>
+          <eastBoundLongitude>-60.0000006705523</eastBoundLongitude>
+          <southBoundLatitude>10.0000003352761</southBoundLatitude>
+          <northBoundLatitude>25.0</northBoundLatitude>
+        </EX_GeographicBoundingBox>
+        <BoundingBox CRS="CRS:84" minx="-90.0" miny="10.0000003352761" maxx="-60.0000006705523" maxy="25.0"/>
+        <BoundingBox CRS="EPSG:4326" minx="10.0000003352761" miny="-90.0" maxx="25.0" maxy="-60.0000006705523"/>
+        <Dimension name="time" default="2026-12-28T16:50:00Z" units="ISO8601" nearestValue="1">2026-12-28T14:52:00.000Z,2026-12-28T14:54:00.000Z,2026-12-28T14:56:00.000Z,2026-12-28T14:58:00.000Z,2026-12-28T15:00:00.000Z,2026-12-28T15:02:00.000Z,2026-12-28T15:04:00.000Z,2026-12-28T15:06:00.000Z,2026-12-28T15:08:00.000Z,2026-12-28T15:10:00.000Z,2026-12-28T15:12:00.000Z,2026-12-28T15:14:00.000Z,2026-12-28T15:16:00.000Z,2026-12-28T15:18:00.000Z,2026-12-28T15:20:00.000Z,2026-12-28T15:22:00.000Z,2026-12-28T15:24:00.000Z,2026-12-28T15:26:00.000Z,2026-12-28T15:28:00.000Z,2026-12-28T15:30:00.000Z,2026-12-28T15:32:00.000Z,2026-12-28T15:34:00.000Z,2026-12-28T15:36:00.000Z,2026-12-28T15:38:00.000Z,2026-12-28T15:40:00.000Z,2026-12-28T15:42:00.000Z,2026-12-28T15:44:00.000Z,2026-12-28T15:46:00.000Z,2026-12-28T15:48:00.000Z,2026-12-28T15:50:00.000Z,2026-12-28T15:52:00.000Z,2026-12-28T15:54:00.000Z,2026-12-28T15:56:00.000Z,2026-12-28T15:58:00.000Z,2026-12-28T16:00:00.000Z,2026-12-28T16:02:00.000Z,2026-12-28T16:04:00.000Z,2026-12-28T16:06:00.000Z,2026-12-28T16:08:00.000Z,2026-12-28T16:10:00.000Z,2026-12-28T16:12:00.000Z,2026-12-28T16:14:00.000Z,2026-12-28T16:16:00.000Z,2026-12-28T16:18:00.000Z,2026-12-28T16:20:00.000Z,2026-12-28T16:22:00.000Z,2026-12-28T16:24:00.000Z,2026-12-28T16:26:00.000Z,2026-12-28T16:28:00.000Z,2026-12-28T16:30:00.000Z,2026-12-28T16:32:00.000Z,2026-12-28T16:34:00.000Z,2026-12-28T16:36:00.000Z,2026-12-28T16:38:00.000Z,2026-12-28T16:40:00.000Z,2026-12-28T16:42:00.000Z,2026-12-28T16:44:00.000Z,2026-12-28T16:46:00.000Z,2026-12-28T16:48:00.000Z,2026-12-28T16:50:00.000Z</Dimension>
+        <DataURL>
+          <Format>text/plain</Format>
+          <OnlineResource xlink:type="simple" xlink:href="https://mrms.ncep.noaa.gov/data/RIDGEII/L2/CARIB/PCPN_TYP"/>
+        </DataURL>
+        <Style>
+          <Name>radar_precip_type</Name>
+          <Title>A boring default style</Title>
+          <Abstract>A sample style for rasters</Abstract>
+          <LegendURL width="500" height="30">
+            <Format>image/png</Format>
+            <OnlineResource xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="https://opengeo.ncep.noaa.gov/geoserver/carib/ows?service=WMS&amp;version=1.3.0&amp;request=GetLegendGraphic&amp;format=image%2Fpng&amp;width=500&amp;height=30&amp;layer=carib_pcpn_typ"/>
+          </LegendURL>
+        </Style>
+      </Layer>
+    </Layer>
+  </Capability>
+</WMS_Capabilities>

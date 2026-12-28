@@ -1,0 +1,173 @@
+// Pure functions: no DOM, no network. Tested in test/lib.test.mjs.
+import { LIMITS, MIN } from './config.js';
+
+/* ---------- route ---------- */
+
+/** Points spaced evenly in driving time, start and destination included. */
+export function samplePoints(route, everySec = 600, maxPoints = 14) {
+  const coords = route.geometry.coordinates;
+  const seg = route.legs.flatMap(l => l.annotation.duration);
+  if (coords.length < 2 || seg.length !== coords.length - 1) {
+    throw new Error('Route timing does not line up with its shape');
+  }
+  // Segment times leave out turn delays; scale so the last point is the full duration.
+  const cum = [0];
+  for (const s of seg) cum.push(cum.at(-1) + s);
+  const raw = cum.at(-1), total = route.duration;
+  const n = Math.max(2, Math.min(maxPoints, Math.ceil(total / everySec) + 1));
+  const miles = [0];
+  for (let j = 1; j < coords.length; j++) miles.push(miles[j - 1] + metres(coords[j - 1], coords[j]) / 1609.344);
+  const out = [];
+  let i = 0;
+  for (let k = 0; k < n; k++) {
+    const target = raw * k / (n - 1);
+    while (i < seg.length - 1 && cum[i + 1] < target) i++;
+    const f = seg[i] > 0 ? Math.min(1, (target - cum[i]) / seg[i]) : 0;
+    const [x1, y1] = coords[i], [x2, y2] = coords[i + 1];
+    out.push({ lon: x1 + (x2 - x1) * f, lat: y1 + (y2 - y1) * f, offsetSec: total * k / (n - 1),
+      miles: miles[i] + (miles[i + 1] - miles[i]) * f, road: roadAt(route, total * k / (n - 1)) });
+  }
+  return out;
+}
+
+function metres([x1, y1], [x2, y2]) {
+  const k = Math.PI / 180, dy = (y2 - y1) * k, dx = (x2 - x1) * k * Math.cos((y1 + y2) / 2 * k);
+  return Math.hypot(dx, dy) * 6371000;
+}
+
+/** Road being driven at a time. (NWS place names are no use here: it calls Cidra "Bayamón".) */
+function roadAt(route, sec) {
+  let t = 0, name = '';
+  for (const s of route.legs.flatMap(l => l.steps || [])) {
+    name = s.ref?.split(';')[0].trim() || s.name || name; // ramps have no name: keep the last road
+    t += s.duration;
+    if (t > sec) break;
+  }
+  return name;
+}
+
+/** OSRM says "Ok" even after moving an endpoint across an ocean. */
+export const badSnap = waypoints => waypoints.findIndex(w => w.distance > LIMITS.snapMeters);
+
+export const hasFerry = route => route.legs.some(l => (l.steps || []).some(s => s.mode === 'ferry'));
+
+/** "Ponce" returns the municipality's centre (in the hills) before the city. */
+export function orderPlaces(results) {
+  const top = results[0];
+  if (!top || top.category !== 'boundary') return results;
+  const town = results.find(r => r.category === 'place' && r.name === top.name);
+  return town ? [town, ...results.filter(r => r !== town)] : results;
+}
+
+/* ---------- forecast ---------- */
+
+/** Keep only what we show. A null rain chance stays null: it is not 0%. */
+export function trimForecast(json) {
+  const p = json?.properties;
+  if (!Array.isArray(p?.periods) || !p.periods.length) throw new Error('Forecast had no hours in it');
+  return {
+    updated: Date.parse(p.updateTime) || null,
+    periods: p.periods.map(h => {
+      const v = h.probabilityOfPrecipitation?.value;
+      return {
+        s: Date.parse(h.startTime), e: Date.parse(h.endTime),
+        pop: typeof v === 'number' && v >= 0 && v <= 100 ? v : null,
+        text: h.shortForecast || '',
+      };
+    }),
+  };
+}
+
+/**
+ * What can honestly be said about rain at time t.
+ * kind: 'ok' | 'stale' | 'missing' | 'loading'. pop is null unless NWS gave a number.
+ */
+export function rainAt(entry, t, now) {
+  if (!entry || entry.loading) return { kind: 'loading', pop: null };
+  const fc = entry.forecast;
+  if (!fc) return { kind: 'missing', pop: null, why: entry.error || 'No forecast received' };
+  const h = fc.periods.find(p => p.s <= t && t < p.e);
+  if (!h) return { kind: 'missing', pop: null, why: 'NWS forecast does not cover this hour' };
+  if (h.pop === null) return { kind: 'missing', pop: null, why: 'NWS gave no rain chance for this hour', text: h.text };
+  const res = { kind: 'ok', pop: h.pop, text: h.text };
+  if (!fc.updated) return { ...res, kind: 'stale', why: 'Forecast age unknown' };
+  if (now - fc.updated > LIMITS.forecastIssued) return { ...res, kind: 'stale', why: `Forecast issued ${ago(now - fc.updated)}` };
+  if (now - entry.fetched > LIMITS.forecastFetched) return { ...res, kind: 'stale', why: `Saved copy, last checked ${ago(now - entry.fetched)}` };
+  return res;
+}
+
+/** Counts for the headline. The headline must never be quieter than the gaps. */
+export function summarize(rains) {
+  const known = rains.map((r, i) => ({ ...r, i })).filter(r => r.pop !== null);
+  return {
+    total: rains.length,
+    loading: rains.filter(r => r.kind === 'loading').length,
+    missing: rains.filter(r => r.kind === 'missing').length,
+    stale: rains.filter(r => r.kind === 'stale').length,
+    max: known.reduce((a, b) => (a === null || b.pop > a.pop ? b : a), null),
+  };
+}
+
+/* ---------- radar ---------- */
+
+/** Published frame times for one layer of a WMS capabilities document. */
+export function radarTimes(xml, layer) {
+  const at = xml.indexOf(`<Name>${layer}</Name>`);
+  if (at < 0) return [];
+  const m = /<Dimension name="time"[^>]*>([^<]*)<\/Dimension>/.exec(xml.slice(at));
+  if (!m) return [];
+  return m[1].split(',').map(s => s.trim()).filter(s => !Number.isNaN(Date.parse(s))).sort();
+}
+
+/** About one frame per `step` over the last `span`, always ending on the newest. */
+export function chooseFrames(times, span = 60 * MIN, step = 6 * MIN) {
+  const out = [];
+  const last = Date.parse(times.at(-1));
+  for (let i = times.length - 1; i >= 0; i--) {
+    const t = Date.parse(times[i]);
+    if (last - t > span + MIN) break;
+    if (!out.length || Date.parse(out[0]) - t >= step - 0.5 * MIN) out.unshift(times[i]);
+  }
+  return out;
+}
+
+/** The server answers a missing frame with HTTP 200 and a fully clear picture. */
+export function isBlank(rgba) {
+  for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 0) return false;
+  return true;
+}
+
+export function coverage(points, [w, s, e, n]) {
+  const inside = points.filter(p => p.lon >= w && p.lon <= e && p.lat >= s && p.lat <= n).length;
+  return inside === points.length ? 'all' : inside ? 'part' : 'none';
+}
+
+const R = 6378137;
+export const merc = (lon, lat) => [R * lon * Math.PI / 180, R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
+
+/* ---------- time ---------- */
+
+export function ago(ms) {
+  const m = Math.max(0, Math.round(ms / MIN));
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h${h < 6 && m % 60 ? ` ${m % 60} min` : ''} ago` : `${Math.round(h / 24)} days ago`;
+}
+
+export function dur(sec) {
+  const m = Math.round(sec / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+export function clock(t, tz, { zone = false, day = false } = {}) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hour: 'numeric', minute: '2-digit',
+    ...(zone && { timeZoneName: 'short' }), ...(day && { weekday: 'short' }),
+  }).format(t);
+}
+
+const QUARTER = 15 * MIN;
+/** Slider step 0 is "now"; the rest are quarter hours on the clock. */
+export const stepToTime = (step, now) => step === 0 ? null : (Math.floor(now / QUARTER) + step) * QUARTER;
+export const timeToStep = (t, now) => t === null || t <= now ? 0 : Math.round(t / QUARTER) - Math.floor(now / QUARTER);

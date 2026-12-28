@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as lib from '../js/lib.js';
+
+const read = f => readFileSync(new URL(`fixtures/${f}`, import.meta.url), 'utf8');
+const H = 3600e3, T0 = Date.parse('2026-12-28T16:00:00Z');
+const nws = (pops, updated = T0) => lib.trimForecast({ properties: {
+  updateTime: new Date(updated).toISOString(),
+  periods: pops.map((value, i) => ({
+    startTime: new Date(T0 + i * H).toISOString(), endTime: new Date(T0 + (i + 1) * H).toISOString(),
+    probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value }, shortForecast: 'Showers' })) } });
+const entry = (pops, o = {}) => ({ forecast: nws(pops, o.updated), fetched: o.fetched ?? T0 });
+
+test('real San Juan to Ponce route: even times, ends at full duration', () => {
+  const r = JSON.parse(read('osrm-sanjuan-ponce.json')).routes[0];
+  const p = lib.samplePoints(r);
+  assert.equal(p.length, 11);
+  assert.equal(p[0].offsetSec, 0);
+  assert.equal(p.at(-1).offsetSec, r.duration);
+  assert.ok(Math.abs(p.at(-1).lat - 18.011) < 0.01 && Math.abs(p[0].lat - 18.4655) < 0.01);
+  assert.equal(p[5].road, 'PR-52');
+  assert.ok(Math.abs(p.at(-1).miles - r.distance / 1609.344) < 0.5);
+  const gaps = p.slice(1).map((q, i) => q.offsetSec - p[i].offsetSec);
+  assert.ok(Math.max(...gaps) - Math.min(...gaps) < 1e-6);
+});
+
+test('a missing rain chance is never 0%', () => {
+  for (const bad of [null, undefined, '', -1, 101]) {
+    const r = lib.rainAt(entry([bad]), T0, T0);
+    assert.equal(r.pop, null); assert.equal(r.kind, 'missing');
+  }
+  assert.deepEqual([lib.rainAt(entry([0]), T0, T0).pop, lib.rainAt(entry([0]), T0, T0).kind], [0, 'ok']);
+});
+
+test('uses the hour of arrival; the boundary belongs to the next hour', () => {
+  const e = entry([10, 80]);
+  assert.equal(lib.rainAt(e, T0 + H - 1, T0).pop, 10);
+  assert.equal(lib.rainAt(e, T0 + H, T0).pop, 80);
+  assert.equal(lib.rainAt(e, T0 + 2 * H, T0).kind, 'missing');
+  assert.equal(lib.rainAt(e, T0 - 1, T0).kind, 'missing');
+});
+
+test('old forecasts are marked stale by issue time and by check time', () => {
+  assert.equal(lib.rainAt(entry([5], { updated: T0 - 13 * H }), T0, T0).kind, 'stale');
+  assert.equal(lib.rainAt(entry([5], { fetched: T0 - 2 * H }), T0, T0).kind, 'stale');
+  assert.equal(lib.rainAt(entry([5]), T0, T0).kind, 'ok');
+});
+
+test('failed and loading points have no number', () => {
+  assert.equal(lib.rainAt({ error: 'NWS did not answer' }, T0, T0).kind, 'missing');
+  assert.equal(lib.rainAt({ loading: true }, T0, T0).kind, 'loading');
+  const s = lib.summarize([{ kind: 'ok', pop: 0 }, { kind: 'missing', pop: null }, { kind: 'stale', pop: 30 }]);
+  assert.deepEqual([s.missing, s.stale, s.max.pop, s.max.i], [1, 1, 30, 2]);
+  assert.equal(lib.summarize([{ kind: 'missing', pop: null }]).max, null);
+});
+
+test('empty forecast body is an error, not an empty forecast', () => {
+  assert.throws(() => lib.trimForecast({ properties: { periods: [] } }));
+  assert.throws(() => lib.trimForecast({ status: 502 }));
+});
+
+test('radar: only published times are chosen, newest last', () => {
+  const times = lib.radarTimes(read('radar-capabilities.xml'), 'carib_bref_qcd');
+  assert.equal(times.length, 60);
+  assert.equal(times.at(-1), '2026-12-28T16:48:55.000Z');
+  const f = lib.chooseFrames(times);
+  assert.ok(f.length >= 10 && f.length <= 12, String(f.length));
+  assert.equal(f.at(-1), times.at(-1));
+  assert.ok(f.every(t => times.includes(t)));
+  assert.deepEqual(lib.radarTimes('<x/>', 'carib_bref_qcd'), []);
+  assert.deepEqual(lib.chooseFrames([]), []);
+});
+
+test('a fully clear picture counts as blank', () => {
+  assert.equal(lib.isBlank(new Uint8ClampedArray([255, 255, 255, 0, 255, 255, 255, 0])), true);
+  assert.equal(lib.isBlank(new Uint8ClampedArray([255, 255, 255, 0, 10, 123, 13, 255])), false);
+});
+
+test('an endpoint moved across the sea is rejected', () => {
+  assert.equal(lib.badSnap([{ distance: 12 }, { distance: 6e6 }]), 1);
+  assert.equal(lib.badSnap([{ distance: 12 }, { distance: 90 }]), -1);
+});
+
+test('the town wins over the municipality centre', () => {
+  const r = lib.orderPlaces([{ name: 'Ponce', category: 'boundary' }, { name: 'Ponce', category: 'place', type: 'city' }]);
+  assert.equal(r[0].category, 'place');
+});
+
+test('departure steps: 0 is now, the rest are clock quarter hours', () => {
+  const now = T0 + 7 * 60e3;
+  assert.equal(lib.stepToTime(0, now), null);
+  assert.equal(lib.stepToTime(1, now), T0 + 15 * 60e3);
+  for (const s of [0, 1, 40, 96]) assert.equal(lib.timeToStep(lib.stepToTime(s, now), now), s);
+});
+
+test('radar coverage of a route', () => {
+  const box = [-90, 10, -60, 25], sj = { lat: 18.4, lon: -66.1 }, mn = { lat: 45, lon: -93.5 };
+  assert.deepEqual([lib.coverage([sj], box), lib.coverage([mn], box), lib.coverage([sj, mn], box)], ['all', 'none', 'part']);
+});
