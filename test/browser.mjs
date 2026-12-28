@@ -155,6 +155,43 @@ Object.assign(cases, {
 });
 
 const byCaguas = osrm.routes[0].geometry.coordinates[900], gps = { latitude: byCaguas[1], longitude: byCaguas[0], accuracy: 12 };
+// Found by independent review.
+Object.assign(cases, {
+  async 'only one radar image is ever visible after coming back'() {
+    const more = t => caps.replaceAll('2026-12-28T16:48:55.000Z', `2026-12-28T16:48:55.000Z,2026-12-28T16:54:55.000Z`);
+    const a = await open(); await a.go();
+    a.S.caps = more();
+    await a.page.clock.setSystemTime(NOW + 6 * 6e4); await a.page.clock.runFor(16000);
+    await a.page.locator('#radar-time', { hasText: '12:54' }).waitFor({ timeout: 10000 });
+    assert.equal(await a.page.evaluate(() => [...document.querySelectorAll('.radar-img')].filter(i => +i.style.opacity > 0).length), 1);
+    return a;
+  },
+  async 'a rough location does not hide rain ahead'() {
+    const a = await open({ gps: { latitude: 18.2, longitude: -66.3, accuracy: 15000 }, nws: () => fc([90, 5, 5, 5]) }); await a.go();
+    const head = await a.text('#summary');
+    await a.page.click('#follow');
+    await a.page.locator('#follow-note', { hasText: 'only accurate to 15 km' }).waitFor({ timeout: 10000 });
+    assert.equal(await a.text('#summary'), head);
+    assert.equal(await a.page.locator('#stops .passed').count(), 0);
+    await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: 'too rough' }).waitFor({ timeout: 10000 });
+    return a;
+  },
+  async 'changing destination hides the old rain; cancel brings it back'() {
+    const a = await open(); await a.go();
+    await a.page.click('#edit'); await a.page.fill('#to', 'Mayaguez');
+    a.S.osrm = null; await a.page.click('#go');
+    await a.page.locator('#error').waitFor({ timeout: 15000 });
+    assert.equal(await a.page.locator('#trip').isVisible(), false);
+    assert.equal(await a.page.locator('.pin').count(), 0);
+    await a.page.click('#cancel');
+    assert.equal(await a.page.locator('#trip').isVisible(), true);
+    assert.equal(await a.page.locator('.pin .pop').count(), 11);
+    assert.equal(await a.page.locator('#to').inputValue(), 'Ponce');
+    return a;
+  },
+});
+
 // From a real screenshot: at 2:46 PM the phone showed 1:44 radar, tomorrow's 10% and a 2:29 location.
 Object.assign(cases, {
   async 'radar rests on the newest image and returns to it'() {

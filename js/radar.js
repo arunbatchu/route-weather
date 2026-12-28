@@ -39,6 +39,7 @@ export class Radar {
     const box = [Math.max(w, x[0]), Math.max(s, x[1]), Math.min(e, x[2]), Math.min(n, x[3])];
     this.covered = box[0] < box[2] && box[1] < box[3];
     this.box = box;
+    this.run = {}; this.loading = false; // disown any refresh of the old area
     this.clear();
     if (!this.covered) { this.pause(); this.outline.remove(); this.label(); return Promise.resolve(); }
     this.outline.setBounds([[box[1], box[0]], [box[3], box[2]]]).addTo(this.map);
@@ -105,7 +106,7 @@ export class Radar {
   }
 
   show(i) {
-    this.frames[this.at]?.layer?.setOpacity(0);
+    for (const f of this.frames) f.layer?.setOpacity(0); // all: a refresh may have moved them
     this.at = i;
     this.frames[i]?.layer?.setOpacity(0.7);
     this.ui.scrub.value = i;

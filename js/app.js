@@ -1,5 +1,5 @@
 import { CONFIG, MIN } from './config.js';
-import { samplePoints, vertexTimes, progress, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, stepToTime, timeToStep } from './lib.js';
+import { samplePoints, vertexTimes, progress, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
 import { get, pool, store } from './net.js';
 import { Radar } from './radar.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
@@ -99,10 +99,13 @@ function idle() {
   $('go').textContent = 'Check route';
 }
 
-const startName = trip => trip.from || `My location, ${clock(trip.hereAt, trip.entries?.[0]?.grid?.tz)}`;
+const startName = trip => trip.from || `My location, ${moment(trip.hereAt, trip.entries?.[0]?.grid?.tz, Date.now())}`;
 
 function editing(on) {
-  $('clear').hidden = !state.trip;
+  $('clear').hidden = $('cancel').hidden = !state.trip;
+  // The old route's rain must not sit under a new destination.
+  document.body.classList.toggle('editing', on && !!state.trip);
+  if (on && state.trip) routeLayer.remove(); else routeLayer.addTo(map);
   $('form').hidden = !on; $('edit').hidden = on || !state.trip;
 }
 
@@ -141,7 +144,8 @@ const homeRadar = () => radar.setArea([-68.2, 17.2, -64.4, 19.2]);
 
 /** Make sure the radar picture includes a spot, along with the route if there is one. */
 function radarAround({ lat, lon }) {
-  if (radar.covers(lat, lon)) return;
+  const x = CONFIG.radarExtent;
+  if (radar.covers(lat, lon) || lon <= x[0] || lat <= x[1] || lon >= x[2] || lat >= x[3]) return;
   const b = L.latLngBounds([[lat - 1, lon - 1], [lat + 1, lon + 1]]);
   if (state.trip) b.extend(L.latLngBounds(state.trip.line).pad(.2));
   radar.setArea([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
@@ -191,8 +195,9 @@ function onFix(fix) {
   const trip = state.trip;
   if (trip?.times) {
     const p = progress(trip.line, trip.times, fix.lat, fix.lon);
-    state.offRoute = p.off > 400 + fix.accuracy;
-    if (!state.offRoute) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; }
+    state.vague = fix.accuracy > 300; // too rough to place on a road: keep the last good position
+    state.offRoute = !state.vague && p.off > 400 + fix.accuracy;
+    if (!state.vague && !state.offRoute) { state.driveStart = fix.at - p.sec * 1000; state.passedSec = p.sec; }
   }
   here.move(fix);
   radarAround(fix);
@@ -210,7 +215,8 @@ function followNote() {
     if (quiet > 30000) {
       text = state.fix ? `Lost your location ${ago(quiet)}. The dot and times may be behind.` : 'Still looking for your location.';
       if (state.fix) here.mark(state.fix, true);
-    } else if (state.trip && state.offRoute) text = 'You are off this route, so its times are not following you. Tap “New route from where I am”.';
+    } else if (state.trip && state.vague) text = `Your location is only accurate to ${accuracyText(state.fix.accuracy)}, so the times are not following you.`;
+    else if (state.trip && state.offRoute) text = 'You are off this route, so its times are not following you. Tap “New route from where I am”.';
   }
   $('follow-note').textContent = text; $('follow-note').hidden = !text;
 }
@@ -293,7 +299,7 @@ function render() {
   document.querySelector('#depart label').textContent = driving ? 'Driving' : 'Leave';
   $('route-name').textContent = `${startName(trip)} → ${trip.to}`;
   $('leave').textContent = driving ? `${dur(Math.max(0, trip.duration - state.passedSec))} to go` : leave;
-  $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${driving ? '' : `${dur(trip.duration)} · `}${Math.round(trip.distance / 1609.34)} mi, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
+  $('arrive').textContent = `Arrive ${at(start + trip.duration * 1000, last, true)} · ${driving ? '' : `${dur(trip.duration)} · `}${driving ? `${Math.round(trip.distance / 1609.34 - milesAt(trip.points, state.passedSec))} mi to go` : `${Math.round(trip.distance / 1609.34)} mi`}, no traffic${trip.ferry ? ' · includes a ferry, so check its schedule' : ''}`;
 
   const times = trip.points.map(p => start + p.offsetSec * 1000);
   const rains = trip.entries.map((e, i) => rainAt(e, times[i], now));
@@ -325,8 +331,9 @@ function render() {
   else head.textContent = s.loading ? 'Getting the forecast…' : 'Rain chance unknown for this drive';
   if (s.missing) notes.push(s.missing === s.total ? 'No forecast for any point on this route. It may be raining.' : `No forecast for ${s.missing} of ${s.total} points. It may be raining there.`);
   if (s.stale) notes.push(`${s.stale} of ${s.total} points use an old forecast.`);
-  if (trip.hereAt && !driving && now - trip.hereAt > 10 * MIN) notes.push(`This route starts where you were at ${clock(trip.hereAt, tzAt(0))}.`);
+  if (trip.hereAt && !driving && now - trip.hereAt > 10 * MIN) notes.push(`This route starts where you were at ${moment(trip.hereAt, tzAt(0), now)}.`);
   const cover = coverage(trip.points, CONFIG.radarExtent);
+  if (cover === 'none') notes.push('This route is outside the radar layer. The map cannot show rain on it.');
   if (cover === 'part') notes.push('Part of this route is outside the radar layer.');
   $('summary').replaceChildren(head, ...notes.map(n => el('p', 'warn', n)));
 
@@ -354,6 +361,11 @@ $('use-here').onclick = () => {
   if ($('to').value.trim()) $('form').requestSubmit(); else $('to').focus();
 };
 $('clear').onclick = closeTrip;
+$('cancel').onclick = () => {
+  state.job++; idle(); fail(''); // drop any search still running
+  $('from').value = state.trip.from; $('to').value = state.trip.to;
+  editing(false); render();
+};
 $('reroute').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]]);
 $('here-btn').onclick = weatherHere;
 $('follow').onclick = () => follow(!state.watch);

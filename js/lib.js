@@ -109,14 +109,22 @@ export function rainAt(entry, t, now) {
   if (!entry || entry.loading) return { kind: 'loading', pop: null };
   const fc = entry.forecast;
   if (!fc) return { kind: 'missing', pop: null, why: entry.error || 'No forecast received' };
-  const h = fc.periods.find(p => p.s <= t && t < p.e);
-  if (!h) return { kind: 'missing', pop: null, why: 'NWS forecast does not cover this hour' };
-  if (h.pop === null) return { kind: 'missing', pop: null, why: 'NWS gave no rain chance for this hour', text: h.text, temp: h.temp };
+  const h = fc.periods.find(p => p.s <= t && t < p.e), old = whyStale(entry, now);
+  const also = old ? `. ${old}` : '';
+  if (!h) return { kind: 'missing', pop: null, why: `NWS forecast does not cover this hour${also}` };
+  if (h.pop === null) return { kind: 'missing', pop: null, why: `NWS gave no rain chance for this hour${also}`, text: h.text, temp: h.temp };
   const res = { kind: 'ok', pop: h.pop, text: h.text, temp: h.temp };
-  if (!fc.updated) return { ...res, kind: 'stale', why: 'Forecast age unknown' };
-  if (now - fc.updated > LIMITS.forecastIssued) return { ...res, kind: 'stale', why: `Forecast issued ${ago(now - fc.updated)}` };
-  if (now - entry.fetched > LIMITS.forecastFetched) return { ...res, kind: 'stale', why: `Saved copy, last checked ${ago(now - entry.fetched)}` };
-  return res;
+  return old ? { ...res, kind: 'stale', why: old } : res;
+}
+
+/** Why a forecast is too old to trust quietly, or ''. */
+export function whyStale(entry, now) {
+  const fc = entry?.forecast;
+  if (!fc) return '';
+  if (!fc.updated) return 'Forecast age unknown';
+  if (now - fc.updated > LIMITS.forecastIssued) return `Forecast issued ${ago(now - fc.updated)}`;
+  if (now - entry.fetched > LIMITS.forecastFetched) return `Saved copy, last checked ${ago(now - entry.fetched)}`;
+  return '';
 }
 
 export const nextHours = (entry, now, n) => (entry?.forecast?.periods || []).filter(p => p.s > now && p.s <= now + n * 3600e3);
@@ -190,6 +198,21 @@ export function clock(t, tz, { zone = false, day = false } = {}) {
     timeZone: tz, hour: 'numeric', minute: '2-digit',
     ...(zone && { timeZoneName: 'short' }), ...(day && { weekday: 'short' }),
   }).format(t);
+}
+
+/** A past moment: adds the weekday if it was not today, and the zone if we had to guess it. */
+export function moment(t, tz, now) {
+  const d = x => new Date(x).toLocaleDateString('en-US', { timeZone: tz });
+  return clock(t, tz, { zone: !tz, day: d(t) !== d(now) });
+}
+
+/** Miles driven at a time, read between the sampled points. */
+export function milesAt(points, sec) {
+  const i = points.findIndex(p => p.offsetSec >= sec);
+  if (i < 0) return points.at(-1).miles;
+  if (i === 0) return points[0].miles;
+  const a = points[i - 1], b = points[i];
+  return a.miles + (b.miles - a.miles) * (sec - a.offsetSec) / (b.offsetSec - a.offsetSec);
 }
 
 const QUARTER = 15 * MIN;

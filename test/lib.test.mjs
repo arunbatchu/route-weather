@@ -115,3 +115,16 @@ test('progress along the real route', () => {
   }
   assert.ok(lib.progress(line, times, 18.45, -66.7).off > 20000);
 });
+
+test('a missing hour still says the forecast is old', () => {
+  const e = entry([null, 0], { updated: T0 - 30 * H });
+  assert.match(lib.rainAt(e, T0, T0).why, /no rain chance.*issued 30 h ago/);
+  assert.match(lib.rainAt(e, T0 + 9 * H, T0).why, /does not cover.*issued 30 h ago/);
+});
+
+test('yesterday is named, and miles are read between points', () => {
+  assert.match(lib.moment(T0 - 24 * H, 'America/Puerto_Rico', T0), /^Sun/);
+  assert.doesNotMatch(lib.moment(T0 - H, 'America/Puerto_Rico', T0), /Mon|AST/);
+  const p = [{ offsetSec: 0, miles: 0 }, { offsetSec: 100, miles: 10 }];
+  assert.deepEqual([lib.milesAt(p, 0), lib.milesAt(p, 50), lib.milesAt(p, 999)], [0, 5, 10]);
+});

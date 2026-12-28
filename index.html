@@ -24,7 +24,10 @@
     <label for="to">To</label>
     <input id="to" name="to" required autocomplete="off" enterkeyhint="search" placeholder="Ponce">
     <button id="go">Check route</button>
-    <button id="clear" type="button" hidden>Clear route</button>
+    <div class="row" id="edit-tools">
+      <button id="cancel" type="button" hidden>Cancel</button>
+      <button id="clear" type="button" hidden>Clear route</button>
+    </div>
   </form>
   <p id="error" role="alert" hidden></p>
 </header>

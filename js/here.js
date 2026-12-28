@@ -1,5 +1,5 @@
 import { LIMITS, MIN } from './config.js';
-import { rainAt, nextHours, ago, clock, metres } from './lib.js';
+import { rainAt, nextHours, whyStale, ago, clock, moment, metres } from './lib.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
 
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
@@ -89,9 +89,13 @@ export class Here {
     if (!r) return { bad: true, text: 'Radar did not load, so it may be raining.' };
     if (r.loading) return { text: 'Checking radar…' };
     if (r.outside) return { bad: true, text: 'Radar does not cover this spot.' };
-    const t = Date.parse(r.time), when = `${clock(t, this.entry.grid?.tz)}, ${ago(now - t)}`;
+    const t = Date.parse(r.time), when = `${moment(t, this.entry.grid?.tz, now)}, ${ago(now - t)}`;
     if (now - t > LIMITS.radarStale) return { bad: true, text: `Radar is old (${when}), so it cannot say if it is raining now.` };
     if (r.blank) return { bad: true, text: 'The radar image is empty, so it may be raining.' };
+    if (this.spot.accuracy > 1000) return { bad: true, text: 'Your location is too rough to say what radar shows over you.' };
+    if (now - this.spot.at > 5 * MIN) {
+      return { bad: true, text: `Radar shows ${r.echo ? '' : 'no '}rain where you were, not where you are now (${when}).` };
+    }
     return r.echo
       ? { text: `Radar shows rain over or beside you (${when}).` }
       : { text: `Radar shows no rain over you (${when}). It can miss light or low showers.` };
@@ -106,16 +110,21 @@ export class Here {
     const sky = [r.text, r.temp].filter(Boolean).join(', ');
     const next = nextHours(entry, now, 3);
     const old = now - spot.at > 5 * MIN;
-    const where = `${old ? 'Where you were' : 'Your location'} at ${clock(spot.at, entry.grid?.tz)}, accurate to ${accuracyText(spot.accuracy)}.`;
+    const doubt = old || spot.accuracy > 1000;
+    const where = `${old ? 'This is for where you were' : 'Your location'} at ${moment(spot.at, entry.grid?.tz, now)}, accurate to ${accuracyText(spot.accuracy)}.`;
+    const place = el('p', doubt ? 'why' : 'fine', where + (old ? ' Tap Weather here to update.' : ''));
+    const hour = h => clock(h.s, entry.grid?.tz).replace(':00', '');
+    const oldNext = whyStale(entry, now) ? ' (old forecast)' : '';
     this.ui.body.replaceChildren(
+      ...(doubt ? [place] : []), // a doubtful position comes before the weather for it
       el('strong', '', head),
       ...(sky ? [el('p', '', sky)] : []),
       ...(r.why ? [el('p', 'why', `${r.why}.`)] : []),
       el('p', radar.bad ? 'why' : '', radar.text),
-      ...(next.length ? [el('p', '', `Next: ${next.map(h => `${clock(h.s, entry.grid?.tz).replace(':00', '')} ${h.pop === null ? '?' : `${h.pop}%`}`).join(' · ')}`)] : []),
-      el('p', old || spot.accuracy > 1000 ? 'why' : 'fine', where + (old ? ' Tap Weather here to update.' : '')),
+      ...(next.length ? [el('p', '', `Next${oldNext}: ${next.map(h => `${hour(h)} ${h.pop === null ? '?' : `${h.pop}%`}`).join(' · ')}`)] : []),
+      ...(doubt ? [] : [place]),
     );
-    this.spoken = [head, sky.replace(/°F/, ' degrees'), r.why, radar.text.replace(/[()]/g, ', '),
-      next.length && `Next hours: ${next.map(h => h.pop === null ? 'unknown' : `${h.pop} percent`).join(', ')}`].filter(Boolean).join('. ');
+    this.spoken = [doubt && where.replace(/\.$/, ''), head, sky.replace(/°F/, ' degrees'), r.why, radar.text.replace(/[()]/g, ', '),
+      next.length && `Next hours${oldNext}: ${next.map(h => `${hour(h)}, ${h.pop === null ? 'unknown' : `${h.pop} percent`}`).join('; ')}`].filter(Boolean).join('. ');
   }
 }
