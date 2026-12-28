@@ -155,6 +155,58 @@ Object.assign(cases, {
 });
 
 const byCaguas = osrm.routes[0].geometry.coordinates[900], gps = { latitude: byCaguas[1], longitude: byCaguas[0], accuracy: 12 };
+// From a real screenshot: at 2:46 PM the phone showed 1:44 radar, tomorrow's 10% and a 2:29 location.
+Object.assign(cases, {
+  async 'radar rests on the newest image and returns to it'() {
+    const a = await open(); await a.go();
+    assert.match(await a.text('#radar-note'), /^Latest/);
+    await a.page.locator('#scrub').fill('0');
+    assert.match(await a.text('#radar-note'), /^Past/);
+    await a.page.clock.runFor(21000);
+    assert.match(await a.text('#radar-note'), /^Latest/);
+    await a.page.click('#play'); await a.page.clock.runFor(900);
+    assert.match(await a.text('#radar-note'), /^Past/);
+    await a.page.clock.runFor(20000);
+    assert.match(await a.text('#radar-note'), /^Latest/);
+    assert.equal(await a.page.locator('#play.playing').count(), 0);
+    return a;
+  },
+  async 'later departure is unmistakable; touching the track does not change it'() {
+    const a = await open({ nws: () => fc([60, 10, 10, 10, 10, 10, 10, 10]) }); await a.go();
+    await a.page.locator('#slider').scrollIntoViewIfNeeded();
+    const box = await a.page.locator('#slider').boundingBox();
+    await a.page.touchscreen.tap(box.x + box.width * .9, box.y + box.height / 2);
+    await a.page.clock.runFor(300);
+    assert.match(await a.text('#leave'), /^now/);
+    assert.equal(await a.page.locator('#slider').inputValue(), '0');
+    assert.equal(await a.page.locator('#map-later').isVisible(), false);
+    await a.page.click('#later'); await a.page.click('#later');
+    assert.match(await a.text('#map-later'), /Rain chances for 1:15\sPM\. Back to now/);
+    await a.page.click('#to-now');
+    assert.match(await a.text('#leave'), /^now/);
+    assert.equal((await a.page.locator('#stops .pop').allInnerTexts())[0], '60%');
+    return a;
+  },
+  async 'open card and route start keep up with me'() {
+    const a = await open({ gps, nws: () => fc(Array(8).fill(40)) });
+    await a.page.fill('#to', 'Ponce'); await a.page.click('#go');
+    await a.page.locator('#stops .pop.ok').first().waitFor({ timeout: 20000 });
+    await a.page.click('#here-btn');
+    await a.page.locator('#here-body', { hasText: '40%' }).waitFor({ timeout: 15000 });
+    const routes = () => a.seen.filter(u => u.host.startsWith('router')), n = routes().length;
+    const c = osrm.routes[0].geometry.coordinates[1500], key = `/points/${+c[1].toFixed(4)},${+c[0].toFixed(4)}`;
+    await a.ctx.setGeolocation({ latitude: c[1], longitude: c[0], accuracy: 12 });
+    await a.page.clock.setSystemTime(Date.now() + 9e9); // fixes carry real time, so jump past it
+    await a.page.clock.runFor(16000);
+    await a.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const done = () => routes().length > n && a.seen.some(u => u.pathname === key);
+    for (let i = 0; i < 80 && !done(); i++) await new Promise(r => setTimeout(r, 100));
+    assert.ok(routes().at(-1).pathname.includes(`${c[0]},${c[1]}`), 'route still starts from the old place');
+    assert.ok(a.seen.some(u => u.pathname === key), 'card did not move');
+    return a;
+  },
+});
+
 Object.assign(cases, {
   async 'weather here: forecast, radar overhead, next hours'() {
     const a = await open({ gps, nws: () => fc([35, 45, null, 65]) });
@@ -221,7 +273,7 @@ Object.assign(cases, {
 
 let failed = 0;
 const jobs = Object.entries(cases);
-await Promise.all(Array.from({ length: 3 }, async () => {
+await Promise.all(Array.from({ length: 5 }, async () => {
   while (jobs.length) {
     const [name, run] = jobs.shift();
     try { const a = await run(); assert.deepEqual(a.errors, []); await a.close(); console.log('ok   ', name); }

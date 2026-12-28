@@ -30,7 +30,7 @@ export class Radar {
     map.createPane('radar').style.zIndex = 350;
     this.outline = L.rectangle([[0, 0], [0, 0]], { color: '#5b6b7a', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
     ui.play.onclick = () => this.toggle();
-    ui.scrub.oninput = () => { this.pause(); this.show(+ui.scrub.value); };
+    ui.scrub.oninput = () => { this.pause(); this.show(+ui.scrub.value); this.returnSoon(); };
   }
 
   /** Area to load: [west, south, east, north], clipped to what the layer publishes. */
@@ -131,14 +131,21 @@ export class Radar {
     return { time: f.time, echo: !isBlank(g.getImageData(0, 0, 5, 5).data) };
   }
 
-  toggle() {this.playing ? this.pause() : this.play(); }
+  /** The past never stays on screen by itself: go back to the newest image. */
+  returnSoon() {
+    clearTimeout(this.back);
+    this.back = setTimeout(() => { if (!this.playing && this.frames.length) this.show(this.frames.length - 1); }, 20000);
+  }
+  toggle() { if (this.playing) { this.pause(); this.returnSoon(); } else this.play(); }
   pause() { this.playing = false; clearTimeout(this.timer); this.button(); }
   play() {
     if (this.frames.length < 2) return;
-    this.playing = true; this.button();
+    this.playing = true; this.button(); clearTimeout(this.back);
+    let passes = 0;
     const tick = () => {
       if (!this.playing) return;
       if (this.frames.length) this.show((this.at + 1) % this.frames.length);
+      if (this.at === this.frames.length - 1 && ++passes === 2) return this.pause(); // ends on the newest
       this.timer = setTimeout(tick, this.at === this.frames.length - 1 ? 1800 : 450);
     };
     tick();
@@ -163,7 +170,7 @@ export class Radar {
     } else {
       const t = Date.parse(f.time);
       time.textContent = clock(t, CONFIG.homeTz, { zone: true });
-      note.textContent = f.state === 'failed' ? 'frame missing' : f.state === 'blank' ? 'empty frame' : ago(now - t);
+      note.textContent = f.state === 'failed' ? 'frame missing' : f.state === 'blank' ? 'empty frame' : `${f === newest ? 'Latest' : 'Past'}, ${ago(now - t)}`;
       const age = now - Date.parse(newest.time);
       const gaps = this.frames.filter(x => x.state === 'failed').length;
       if (this.frames.every(x => x.state === 'failed')) w = 'No radar images loaded. The map cannot show whether it is raining.';

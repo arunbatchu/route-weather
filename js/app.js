@@ -285,6 +285,10 @@ function render() {
   const leave = state.departAt === null ? `now, ${at(now, 0, true)}` : at(start, 0, true);
   $('slider').value = timeToStep(state.departAt, now);
   $('slider').setAttribute('aria-valuetext', leave);
+  // A later departure must be impossible to mistake for the weather now.
+  const later = !driving && state.departAt !== null;
+  $('map-later').hidden = $('to-now').hidden = !later;
+  if (later) $('map-later').textContent = $('to-now').textContent = `Rain chances for ${at(start, 0)}. Back to now`;
   $('pick-time').hidden = driving;
   document.querySelector('#depart label').textContent = driving ? 'Driving' : 'Leave';
   $('route-name').textContent = `${startName(trip)} → ${trip.to}`;
@@ -356,34 +360,74 @@ $('follow').onclick = () => follow(!state.watch);
 $('recenter').onclick = () => { state.centered = true; $('recenter').hidden = true; if (state.fix) onFix(state.fix); };
 map.on('dragstart', () => { if (state.watch) { state.centered = false; $('recenter').hidden = false; } });
 const setStep = n => { state.departAt = stepToTime(Math.max(0, Math.min(96, n)), Date.now()); render(); };
-$('slider').oninput = e => setStep(+e.target.value);
+// Scrolling past the slider must not move it: a touch counts only if it starts on the
+// handle and moves sideways. Buttons and keys always work.
+let grabbed = true, before = null;
+$('slider').onpointerdown = e => {
+  const r = e.target.getBoundingClientRect(), x = r.left + 12 + (r.width - 24) * e.target.value / e.target.max;
+  grabbed = e.pointerType === 'mouse' || Math.abs(e.clientX - x) < 32;
+  before = state.departAt;
+};
+$('slider').onpointercancel = () => { state.departAt = before; grabbed = false; render(); };
+$('slider').onkeydown = () => { grabbed = true; };
+$('slider').oninput = e => { if (grabbed) setStep(+e.target.value); else render(); };
+$('to-now').onclick = $('map-later').onclick = () => setStep(0);
 $('earlier').onclick = () => setStep(+$('slider').value - 1);
 $('later').onclick = () => setStep(+$('slider').value + 1);
 $('refresh').onclick = () => { loadForecasts(); radar.refresh(); };
+
+/** A fresh fix without a prompt, or null. Only used to keep up something already asked for. */
+async function quietFix() {
+  try {
+    if ((await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return null;
+    return await locate(0);
+  } catch { return null; }
+}
+
+let hereTried = 0;
+/** While the "Weather here" card is open, keep it where you are. */
+async function freshenHere() {
+  const now = Date.now();
+  if (!here.spot || state.watch || now - here.spot.at < 60000 || now - hereTried < 45000) return;
+  hereTried = now;
+  const fix = await quietFix();
+  if (fix && here.spot && !state.watch) { radarAround(fix); here.move(fix); }
+}
+
+/** On coming back: a route from "my location" should start from here, not from where I was. */
+async function freshenStart() {
+  const trip = state.trip;
+  if (!trip?.hereAt || state.watch || state.departAt !== null || Date.now() - trip.hereAt < 3 * MIN) return;
+  const fix = await quietFix();
+  if (!fix || trip !== state.trip || state.watch || state.departAt !== null) return;
+  if (map.distance([fix.lat, fix.lon], trip.line[0]) > 500 + fix.accuracy) plan('', trip.to, [0, trip.picks[1]]);
+  else { trip.hereAt = fix.at; const { entries, busy, ...keep } = trip; store.set('trip', keep); render(); }
+}
+
+let hiddenAt = Date.now();
+function onReturn() {
+  if (state.departAt !== null && Date.now() - hiddenAt > 15 * MIN) state.departAt = null;
+  heartbeat(); keepAwake(); freshenStart();
+}
 
 let radarTried = Date.now();
 function heartbeat() {
   if (document.hidden) return;
   const now = Date.now();
-  radar.label(); followNote(); render(); here.tick();
+  radar.label(); followNote(); render(); here.tick(); freshenHere();
   if (now - radarTried > 2 * MIN) { radarTried = now; radar.refresh(); }
   const gaps = state.trip?.entries.some(e => e.error);
   if (state.trip && now - state.tried > (gaps ? 2 : 20) * MIN) loadForecasts();
 }
 setInterval(heartbeat, 15000);
-document.addEventListener('visibilitychange', () => { heartbeat(); if (!document.hidden) keepAwake(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else onReturn(); });
 addEventListener('online', () => { loadForecasts(); here.refresh(); radar.refresh(); });
 
 /* ---------- start ---------- */
 
 const saved = store.get('trip');
-if (saved?.points) openTrip(saved);
+if (saved?.points) { openTrip(saved); freshenStart(); }
 else homeRadar();
-if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-  const wait = setInterval(() => { if (radar.frames.length > 1) { clearInterval(wait); radar.play(); } }, 500);
-  $('play').addEventListener('click', () => clearInterval(wait), { once: true });
-  $('scrub').addEventListener('input', () => clearInterval(wait), { once: true });
-}
 if ('serviceWorker' in navigator) {
   // A new version loads whole on the next open; switch at once only if this page just opened.
   const had = navigator.serviceWorker.controller;

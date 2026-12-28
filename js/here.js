@@ -13,10 +13,10 @@ const toError = e => Object.assign(new Error(e.code === 1
   : 'Your phone could not find its location. Try again, or type a place.'), { denied: e.code === 1 });
 
 /** One GPS fix. Only ever called from a tap. */
-export function locate() {
+export function locate(maximumAge = 5000) {
   return new Promise((ok, no) => {
     if (!navigator.geolocation) return no(new Error('This browser cannot share your location.'));
-    navigator.geolocation.getCurrentPosition(p => ok(toFix(p)), e => no(toError(e)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 15000 });
+    navigator.geolocation.getCurrentPosition(p => ok(toFix(p)), e => no(toError(e)), { enableHighAccuracy: true, timeout: 15000, maximumAge });
   });
 }
 
