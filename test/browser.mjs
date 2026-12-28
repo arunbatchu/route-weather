@@ -139,6 +139,21 @@ const cases = {
   },
 };
 
+Object.assign(cases, {
+  async 'smoothing never erases a shower'() {
+    const a = await open(); await a.go();
+    const lost = await a.page.evaluate(async raw => {
+      const px = async (src, w, h) => { const b = await createImageBitmap(await (await fetch(src)).blob()); const c = new OffscreenCanvas(w ?? b.width, h ?? b.height), g = c.getContext('2d'); g.drawImage(b, 0, 0, c.width, c.height); return g.getImageData(0, 0, c.width, c.height); };
+      const r = await px(raw), s = await px([...document.querySelectorAll('.radar-img')].at(-1).src, r.width, r.height);
+      let n = 0, faint = 0;
+      for (let i = 3; i < r.data.length; i += 4) if (r.data[i] === 255) { n++; if (s.data[i] < 110) faint++; }
+      return { n, faint };
+    }, `data:image/png;base64,${frame.toString('base64')}`);
+    assert.ok(lost.n > 1000 && lost.faint === 0, JSON.stringify(lost));
+    return a;
+  },
+});
+
 const byCaguas = osrm.routes[0].geometry.coordinates[900], gps = { latitude: byCaguas[1], longitude: byCaguas[0], accuracy: 12 };
 Object.assign(cases, {
   async 'weather here: forecast, radar overhead, next hours'() {

@@ -3,6 +3,22 @@ import { radarTimes, chooseFrames, isBlank, merc, ago, clock } from './lib.js';
 import { get, pool } from './net.js';
 
 /**
+ * Blends the ~1 km squares into smooth shapes for display only; readings use the raw frame.
+ * Blurring alone would fade small showers, so the result is stacked to win back their strength.
+ */
+async function smooth(bmp) {
+  const k = Math.max(1, Math.min(3, 2000 / Math.max(bmp.width, bmp.height)));
+  const w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  const soft = new OffscreenCanvas(w, h), a = soft.getContext('2d');
+  a.imageSmoothingQuality = 'high';
+  a.filter = `blur(${1.1 * k}px)`;
+  a.drawImage(bmp, 0, 0, w, h);
+  const out = new OffscreenCanvas(w, h), b = out.getContext('2d');
+  for (let i = 0; i < 3; i++) b.drawImage(soft, 0, 0);
+  return out.convertToBlob({ type: 'image/png' });
+}
+
+/**
  * Animated radar. Each frame is one image we fetch ourselves, not a tile layer,
  * so a failed or empty frame is noticed instead of looking like clear weather.
  */
@@ -81,7 +97,7 @@ export class Radar {
       const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(bmp, 0, 0);
       f.state = isBlank(g.getImageData(0, 0, c.width, c.height).data) ? 'blank' : 'ok';
-      f.url = URL.createObjectURL(blob);
+      f.url = URL.createObjectURL(await smooth(bmp).catch(() => blob));
       f.layer = L.imageOverlay(f.url, [[s, w], [n, e]], { pane: 'radar', opacity: 0, className: 'radar-img' }).addTo(this.map);
     } catch {
       f.state = 'failed';
