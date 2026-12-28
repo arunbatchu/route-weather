@@ -421,6 +421,96 @@ Object.assign(cases, {
   },
 });
 
+Object.assign(cases, {
+  async 'the look-ahead shows the car where it will be, and agrees with the picture'() {
+    const a = await open({ gps: at(900), frame: drifting(600, 300) }); await a.go();
+    await a.page.click('#follow'); await a.page.locator('#next').waitFor(); await lookReady(a);
+    await a.page.waitForTimeout(500);
+    const view = () => a.page.evaluate(() => document.querySelector('.leaflet-map-pane').style.transform + document.querySelectorAll('.leaflet-tile')[0]?.src);
+    const before = await view(), now = +await a.page.locator('#scrub').inputValue();
+    let rain = 0, dry = 0;
+    const go = [];
+    for (let i = 1; i <= 6; i++) {
+      await a.page.locator('#scrub').fill(String(now + i));
+      const r = await a.page.evaluate(async () => {
+        const g = document.querySelector('.ghost').getBoundingClientRect(), img = [...document.querySelectorAll('.radar-img')].find(i => +i.style.opacity > 0), b = img.getBoundingClientRect(), box = document.querySelector('#map').getBoundingClientRect();
+        const c = new OffscreenCanvas(img.naturalWidth, img.naturalHeight), x = c.getContext('2d'); x.drawImage(img, 0, 0);
+        const k = img.naturalWidth / b.width, km = img.naturalWidth / (window.wide || 600), X = (g.x - b.x) * k, Y = (g.y - b.y) * k;
+        const hit = r => { const d = x.getImageData(X - r * km, Y - r * km, 2 * r * km, 2 * r * km).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 60) return true; return false; };
+        return { text: document.querySelector('.ghost').textContent, near: hit(1), far: hit(7), on: g.x > box.x && g.x < box.right && g.y > box.y && g.y < box.bottom };
+      });
+      assert.ok(r.on, 'car off the screen'); go.push(r.text);
+      if (/rain/.test(r.text)) { rain++; assert.ok(r.far, `${r.text} but none in the picture`); } else { dry++; assert.ok(!r.near, `${r.text} but the picture has rain there`); }
+    }
+    assert.ok(/^You, 1:/.test(go[1]) && /^Arrived/.test(go[5]), go.join(' | '));
+    assert.match(await a.text('#meet'), /^Radar estimate: (you meet rain about|rain near you now|none seen)/);
+    await a.page.clock.runFor(21000); await a.page.waitForTimeout(300);
+    assert.equal(await a.page.locator('.ghost').count(), 0);
+    assert.equal(await view(), before, 'map did not go back');
+    return a;
+  },
+  async 'no car in the look-ahead when we cannot place it'() {
+    const a = await open({ gps: { latitude: 18.35, longitude: -65.7, accuracy: 10 }, frame: drifting(600, 300) }); await a.go(); await lookReady(a);
+    await a.page.click('#follow'); await a.page.locator('#follow-note', { hasText: 'off this route' }).waitFor({ timeout: 10000 });
+    await a.page.locator('#scrub').fill('22');
+    assert.match(await a.text('#radar-note'), /^Estimate/);
+    assert.equal(await a.page.locator('.ghost').count(), 0);
+    assert.equal(await a.page.locator('#meet').isVisible(), false);
+    return a;
+  },
+});
+
+// Found by review of the look-ahead.
+Object.assign(cases, {
+  async 'look-ahead ends when radar goes old without signal'() {
+    const a = await open({ frame: drifting(600, 300) }); await a.go(); await lookReady(a);
+    await a.page.locator('#meet', { hasText: 'Radar estimate' }).waitFor();
+    await a.page.locator('#scrub').fill('22');
+    a.S.caps = null; await a.page.clock.setSystemTime(NOW + 15 * 6e4); await a.page.clock.runFor(16000);
+    assert.equal(await a.page.locator('#scrub.ahead').count(), 0);
+    assert.equal(await a.page.locator('#meet').isVisible(), false);
+    assert.equal(await a.page.locator('.ghost').count(), 0);
+    assert.match(await a.text('#radar-warn'), /Old radar/);
+    return a;
+  },
+  async 'a late departure says how far the estimate reaches'() {
+    const a = await open({ frame: drifting(600, 300) }); await a.go(); await lookReady(a);
+    for (let i = 0; i < 5; i++) await a.page.click('#later');
+    assert.match(await a.text('#leave'), /^2:00/);
+    assert.match(await a.text('#meet'), /It cannot see past 2:48/);
+    for (let i = 0; i < 6; i++) await a.page.click('#later');
+    assert.equal(await a.page.locator('#meet').isVisible(), false);
+    assert.match(await a.text('#meta'), /stops before you leave/);
+    return a;
+  },
+  async 'arrived: never "none seen" for a drive that is over'() {
+    const a = await open({ gps: at(osrm.routes[0].geometry.coordinates.length - 1), frame: drifting(600, 300) }); await a.go(); await lookReady(a);
+    await a.page.click('#follow'); await a.page.locator('#leave', { hasText: /^0 min/ }).waitFor();
+    assert.doesNotMatch(await a.page.locator('#meet').textContent(), /none seen/);
+    return a;
+  },
+  async 'the car marker follows a new departure and stays gone after Cancel'() {
+    const a = await open({ frame: drifting(600, 300) }); await a.go(); await lookReady(a);
+    const now = +await a.page.locator('#scrub').inputValue();
+    await a.page.locator('#scrub').fill(String(now + 2));
+    assert.match(await a.text('.ghost'), /^You/);
+    for (let i = 0; i < 3; i++) await a.page.click('#later');
+    assert.match(await a.text('.ghost'), /^Not left yet/);
+    await a.page.locator('#scrub').fill(String(now));
+    await a.page.click('#edit'); await a.page.click('#cancel');
+    assert.equal(await a.page.locator('.ghost').count(), 0);
+    return a;
+  },
+  async 'a refresh without a look-ahead does not make the page jump'() {
+    const a = await open({ frame: t => t.includes('16:48') ? blank : frame }); await a.go();
+    await a.page.locator('#key-note', { hasText: 'No look-ahead' }).waitFor({ timeout: 10000 });
+    await a.page.evaluate(() => { window.said = new Set(); new MutationObserver(() => window.said.add(document.querySelector('#key-note').textContent)).observe(document.querySelector('#key-note'), { childList: true, characterData: true, subtree: true }); });
+    await a.page.click('#refresh'); await a.page.waitForTimeout(1500);
+    assert.ok(await a.page.evaluate(() => window.said.size) <= 1);
+    return a;
+  },
+});
+
 // From a real screenshot: at 2:46 PM the phone showed 1:44 radar, tomorrow's 10% and a 2:29 location.
 Object.assign(cases, {
   async 'radar rests on the newest image and returns to it'() {

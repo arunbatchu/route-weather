@@ -70,6 +70,10 @@ labelled **Estimate**, fades with distance, never feeds the "Weather here" card,
 when the newest image is old, missing or empty, when there is too little rain to track, or when
 the movement is unclear.
 
+With a route open, the look-ahead also marks where the car should be at that time, and says in words
+when the drive meets estimated rain (any echo within about 3 km, checked for each minute). Neither
+is shown when the car cannot be placed on the route.
+
 Scored on archived San Juan composites (Iowa Environmental Mesonet, 5 days in December 2026,
 about 200 starts, rain of 15 dBZ or more over the island, a hit is rain within about 5 km):
 

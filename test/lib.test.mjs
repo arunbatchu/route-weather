@@ -104,6 +104,17 @@ test('offline cache is named after its contents (run `npm run stamp`)', () => {
   const s = stamp(); assert.equal(s.current, s.name);
 });
 
+test('the car is placed on the route, and rain is looked up where it comes from', () => {
+  const line = [[18, -66], [18, -65], [19, -65]], times = [0, 100, 300];
+  assert.deepEqual([-5, 50, 200, 999].map(s => lib.positionAt(line, times, s)), [[18, -66], [18, -65.5], [18.5, -65], [19, -65]]);
+  const g = { w: 40, h: 40, v: new Float32Array(1600) }; g.v[20 * 40 + 10] = 1; // rain at (10, 20)
+  const m = { vx: .5, vy: -.25 }; // right and up
+  assert.equal(lib.rainLater(g, m, 10.5, 20.5, 0), true);
+  assert.equal(lib.rainLater(g, m, 20.5, 15.5, 20), true);
+  assert.equal(lib.rainLater(g, m, 16.5, 20.5, 20), false);
+  assert.equal(lib.rainLater(g, m, 3, 20, 20), null); // would come from off the image
+});
+
 test('turn is the smaller angle', () => {
   assert.deepEqual([lib.turn(350, 10), lib.turn(10, 350), lib.turn(-170, 190), lib.turn(0, 180), lib.turn(90, 90)], [20, 20, 0, 180, 0]);
 });

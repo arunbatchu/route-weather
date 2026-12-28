@@ -1,5 +1,5 @@
 import { CONFIG, LIMITS, MIN } from './config.js';
-import { radarTimes, chooseFrames, isBlank, rainGrid, rainMotion, merc, ago, clock } from './lib.js';
+import { radarTimes, chooseFrames, isBlank, rainGrid, rainMotion, rainLater, merc, ago, clock } from './lib.js';
 import { get, pool } from './net.js';
 import { handleOnly } from './touch.js';
 
@@ -62,9 +62,12 @@ export class Radar {
 
   clear() {
     for (const f of this.frames) this.drop(f);
-    this.frames = []; this.future = []; this.tracked = null; this.at = -1;
+    this.frames = []; this.future = []; this.tracked = null; this.said = ''; this.at = -1;
   }
   get now() { return this.frames.length - 1; }
+  get stale() { return Date.now() - Date.parse(this.frames.at(-1)?.time) > LIMITS.radarStale; }
+  /** The last moment an estimate reaches, or null when there is none. */
+  get until() { return this.future.length && !this.stale ? Date.parse(this.frames.at(-1).time) + LIMITS.lookAhead : null; }
   get end() { return this.now + this.future.length; }
   drop(f) { f.layer?.remove(); if (f.url) URL.revokeObjectURL(f.url); }
 
@@ -97,10 +100,18 @@ export class Radar {
 
   /** Swap in a new list, staying on "now" or on the time being looked at. */
   commit(next) {
-    const shown = this.at === this.now ? null : [...this.frames, ...this.future][this.at];
     for (const f of this.frames) if (!next.includes(f)) this.drop(f);
+    this.place(next);
+  }
+
+  /** Time passes even when nothing loads: retire estimates that are past, or rest on old radar. */
+  tidy() { if (this.frames.length) this.place(this.frames); else this.label(); }
+
+  place(next) {
+    const shown = this.at === this.now ? null : [...this.frames, ...this.future][this.at];
     this.frames = next;
     this.lookAhead();
+    if (shown?.lead && !this.future.length) this.pause();
     let at = this.now;
     if (shown?.lead) {
       const t = Date.parse(shown.time), i = this.future.findIndex(f => Date.parse(f.time) >= t - 5 * MIN);
@@ -121,7 +132,7 @@ export class Radar {
     this.future = []; this.why = '';
     if (!newest) return;
     const t0 = Date.parse(newest.time);
-    if (newest.state === 'failed' || Date.now() - t0 > LIMITS.radarStale) { this.why = 'the newest image is missing or old'; return; }
+    if (newest.state === 'failed' || this.stale) { this.why = 'the newest image is missing or old'; return; }
     const id = usable.map(f => f.time).join();
     if (this.tracked?.id !== id) {
       const found = rainMotion(usable.map(f => ({ t: Date.parse(f.time), grid: f.grid })), 3); // up to 100 km/h
@@ -130,6 +141,7 @@ export class Radar {
     const { motion, why } = this.tracked;
     if (!motion) { this.why = why; return; }
     for (let lead = 10 * MIN; lead <= LIMITS.lookAhead; lead += 10 * MIN) {
+      if (t0 + lead < Date.now() + 2.5 * MIN) continue;
       this.future.push({ lead, time: new Date(t0 + lead).toISOString(), dx: motion.vx * CELL * lead / MIN, dy: -motion.vy * CELL * lead / MIN });
     }
   }
@@ -198,6 +210,14 @@ export class Radar {
     return { time: f.time, echo: !isBlank(g.getImageData(0, 0, 5, 5).data) };
   }
 
+  /** Estimated rain near a spot at a time up to two hours ahead: true, false, or null for unknown. */
+  expect(lat, lon, t) {
+    const f = this.frames.at(-1), min = f && (t - Date.parse(f.time)) / MIN;
+    if (this.until === null || t > this.until) return null;
+    const [x1] = merc(this.box[0], this.box[1]), [, y2] = merc(this.box[2], this.box[3]), [x, y] = merc(lon, lat);
+    return rainLater(f.grid, this.tracked.motion, (x - x1) / CELL, (y2 - y) / CELL, Math.max(0, min));
+  }
+
   /** Neither the past nor a guess stays on screen by itself: go back to the newest image. */
   returnSoon() {
     clearTimeout(this.back);
@@ -234,8 +254,10 @@ export class Radar {
     const now = Date.now(), newest = this.frames.at(-1);
     const est = this.future[this.at - this.now - 1], f = est ? newest : this.frames[this.at];
     scrub.disabled = play.disabled = this.end < 1;
+    if (!this.loading) this.said = this.why; // hold the last reason during a refresh, so the page does not jump
+    const said = this.said;
     key.textContent = est ? 'Estimate only. New showers can still form.'
-      : f && f === newest && this.why && !this.loading ? `${KEY} No look-ahead: ${this.why}.` : KEY;
+      : f && f === newest && said ? `${KEY} No look-ahead: ${said}.` : KEY;
     time.classList.toggle('est', !!est);
     let w = '';
     if (!this.covered) {
@@ -260,5 +282,7 @@ export class Radar {
     }
     time.classList.toggle('bad', !!f && f.state !== 'ok');
     warn.textContent = w; warn.hidden = !w;
+    this.ahead = est ? Date.parse(est.time) : null;
+    this.onshow?.(this.ahead);
   }
 }

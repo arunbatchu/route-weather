@@ -5,7 +5,7 @@ import { cachedEntry, fetchEntry } from './forecast.js';
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
 
 const toFix = ({ coords: c, timestamp }) => ({
-  lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, at: timestamp,
+  lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, at: Math.min(timestamp, Date.now()), // GPS and phone clocks can differ
   moving: c.speed > 3,
   heading: c.speed > 3 && Number.isFinite(c.heading) ? Math.round(c.heading) % 360 : null, // only trustworthy when moving
 });

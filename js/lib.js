@@ -11,6 +11,16 @@ export function vertexTimes(route) {
   return cum.map(t => Math.round(t * k));
 }
 
+/** Where the car should be, `sec` seconds into the route. */
+export function positionAt(line, times, sec) {
+  if (sec <= 0) return line[0];
+  let lo = 0, hi = times.length - 1;
+  if (sec >= times[hi]) return line[hi];
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (times[m] <= sec) lo = m; else hi = m; }
+  const f = (sec - times[lo]) / (times[hi] - times[lo] || 1), a = line[lo], b = line[hi];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
 /** Degrees between two compass directions, 0 to 180. */
 export const turn = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
 
@@ -244,6 +254,17 @@ export function rainMotion(frames, reach) {
   best = { fit: -1 };
   for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) look(vx + x * step / 4, vy + y * step / 4, 2);
   return best.fit < 0.35 ? { motion: null, why: 'its movement is unclear' } : { motion: best };
+}
+
+/**
+ * Will there be rain within a cell of (x, y), `min` minutes on? Looks up where that air is now.
+ * null where the answer would come from beyond the edge of the image.
+ */
+export function rainLater({ w, h, v }, { vx, vy }, x, y, min) {
+  const X = Math.floor(x - vx * min), Y = Math.floor(y - vy * min);
+  if (X < 1 || Y < 1 || X >= w - 1 || Y >= h - 1) return null;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) if (v[(Y + j) * w + X + i] > 0) return true;
+  return false;
 }
 
 export function coverage(points, [w, s, e, n]) {

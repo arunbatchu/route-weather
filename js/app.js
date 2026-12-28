@@ -1,5 +1,5 @@
-import { CONFIG, MIN } from './config.js';
-import { samplePoints, vertexTimes, progress, turn, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
+import { CONFIG, MIN, HOUR } from './config.js';
+import { samplePoints, vertexTimes, positionAt, progress, turn, badSnap, hasFerry, orderPlaces, rainAt, summarize, coverage, ago, dur, clock, moment, milesAt, stepToTime, timeToStep } from './lib.js';
 import { get, pool, store } from './net.js';
 import { Radar } from './radar.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
@@ -20,7 +20,8 @@ L.control.zoom({ position: 'topright' }).addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
 const radar = new Radar(map, { play: $('play'), scrub: $('scrub'), time: $('radar-time'), note: $('radar-note'), warn: $('radar-warn'), key: $('key-note') });
 const here = new Here(map, radar, { card: $('here'), body: $('here-body'), speak: $('speak'), close: $('here-close') });
-radar.onupdate = () => { if (here.spot) here.render(); };
+radar.onupdate = () => { if (here.spot) here.render(); render(); };
+radar.onshow = t => lookAhead(t);
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('map'));
 
 /* ---------- search and route ---------- */
@@ -114,6 +115,8 @@ function editing(on) {
 }
 
 function openTrip(trip) {
+  if (state.looking) state.zoomed = false; // following zooms back in by itself
+  state.looking = null; routeLayer.removeLayer(ghost);
   state.trip = trip; state.rains = null; state.stopped = !!trip.stopped;
   state.driveStart = null; state.passedSec = 0; state.offRoute = false;
   trip.entries = trip.points.map(p => cachedEntry(p));
@@ -140,6 +143,8 @@ function saveTrip() {
 
 function closeTrip() {
   state.job++; idle(); fail('');
+  if (state.looking) state.zoomed = false; // following zooms back in by itself
+  state.looking = null; routeLayer.removeLayer(ghost);
   state.trip = null; state.driveStart = null; state.offRoute = false; state.departAt = null;
   store.set('trip', null);
   routeLayer.clearLayers(); pins = [];
@@ -196,7 +201,7 @@ function follow(on) {
   state.watch = null; state.fix = null; state.driveStart = null; state.passedSec = 0; state.offRoute = false; state.vague = state.wrongWay = false;
   screenLock?.release().catch(() => {}); screenLock = null;
   if (on) {
-    state.centered = true; state.departAt = null; state.zoomed = false; state.since = Date.now(); fail('');
+    state.looking = null; state.centered = true; state.departAt = null; state.zoomed = false; state.since = Date.now(); fail('');
     state.watch = watch(onFix, e => {
       if (e.denied) { follow(false); fail(e.message); } else followNote();
     });
@@ -223,7 +228,7 @@ function onFix(fix) {
   }
   here.move(fix);
   radarAround(fix);
-  if (state.centered) {
+  if (state.centered && !state.looking) {
     map.setView([fix.lat, fix.lon], state.zoomed ? map.getZoom() : Math.max(map.getZoom(), 12), { animate: true });
     state.zoomed = true;
   }
@@ -282,6 +287,68 @@ function drawPlaces() {
     sel.onchange = () => plan(from, to, side ? [picks[0], +sel.value] : [+sel.value, picks[1]]);
     return [label, sel];
   }));
+}
+
+/** When the drive started or will start, or null when we cannot place the car on the route. */
+function driveFrom(now) {
+  const trip = state.trip;
+  if (!trip?.times || isEditing()) return null;
+  if (!state.watch) return state.departAt ?? now;
+  const lost = !state.fix || now - state.fix.at > 3 * MIN;
+  return lost || state.offRoute || state.vague || state.wrongWay ? null : state.driveStart;
+}
+
+const ghost = L.marker([0, 0], { interactive: false, keyboard: false, zIndexOffset: 2000 });
+/** While the radar shows a time ahead, show where the car should be then. */
+function lookAhead(t) {
+  const trip = state.trip, start = t === null ? null : driveFrom(Date.now());
+  if (start === null) {
+    routeLayer.removeLayer(ghost); // not ghost.remove(): the layer would bring it back
+    const v = state.looking; state.looking = null;
+    // Put the map back, unless it was moved by hand meanwhile.
+    if (v && !v.moved && map.getZoom() === v.fitted) map.setView(state.centered && state.fix && state.watch ? [state.fix.lat, state.fix.lon] : v.center, v.zoom, { animate: false });
+    return;
+  }
+  const sec = (t - start) / 1000, [lat, lon] = positionAt(trip.line, trip.times, sec);
+  const rain = radar.expect(lat, lon, t);
+  const where = sec < 0 ? 'Not left yet' : sec >= trip.duration ? 'Arrived' : `You, ${clock(t, CONFIG.homeTz)}`;
+  ghost.setLatLng([lat, lon]).setIcon(L.divIcon({ className: 'ghost', html: el('span', '', `${where}${rain ? ' · rain' : rain === null ? ' · rain unknown' : ''}`).outerHTML })).addTo(routeLayer);
+  if (!state.looking) {
+    // Following is zoomed in on the car now; the car later would be off the screen.
+    state.looking = { center: map.getCenter(), zoom: map.getZoom(), moved: false };
+    const from = Math.max(0, (Date.now() - start) / 1000), ahead = trip.line.filter((_, i) => trip.times[i] >= from && trip.times[i] <= from + 7200);
+    const b = L.latLngBounds([positionAt(trip.line, trip.times, from), positionAt(trip.line, trip.times, from + 7200), ...ahead]);
+    if (!map.getBounds().contains(b)) map.fitBounds(b, { paddingTopLeft: [50, 60], paddingBottomRight: [60, 30], maxZoom: 12, animate: false });
+    state.looking.fitted = map.getZoom();
+  }
+}
+
+/** The answer in words, checked minute by minute, so nobody has to watch the map to get it. */
+function meetRain(now) {
+  const trip = state.trip, start = driveFrom(now), until = radar.until;
+  if (start === null || until === null) return '';
+  const at = t => clock(t, CONFIG.homeTz), arrive = start + trip.duration * 1000, end = Math.min(arrive, until), first = Math.max(now, start);
+  const look = t => radar.expect(...positionAt(trip.line, trip.times, (t - start) / 1000), t);
+  if (first > arrive - 3 * MIN) return look(first) ? 'Radar estimate: rain near you now.' : '';
+  if (first > end) return ''; // leaves after the estimate stops
+  let unknown = false;
+  const spells = [];
+  for (let t = first; t <= end; t += MIN) {
+    const rain = look(t), last = spells.at(-1);
+    if (rain && last && t - last.to <= 5 * MIN) last.to = t; // a gap this short is not worth a mention
+    else if (rain) spells.push({ from: t, to: t });
+    if (rain === null) unknown = true;
+  }
+  // Say how far this looked: "none seen" must never cover road that was not checked.
+  const limit = end < arrive ? ` It cannot see past ${at(end)}.` : '', gap = unknown ? ' It cannot see part of your drive.' : '';
+  if (spells.length) {
+    const [one, two] = spells, lasts = one.to + 5 * MIN >= end;
+    return `Radar estimate: ${one.from === now ? 'rain near you now' : `you meet rain about ${at(one.from)}, ${Math.round(milesAt(trip.points, (one.from - start) / 1000))} mi in`}`
+      + `${lasts ? (limit ? `, still raining at ${at(end)}` : ', and for the rest of the way') : one.to - one.from >= 5 * MIN ? `, until about ${at(one.to)}` : ', briefly'}`
+      + `${two ? `, then again about ${at(two.from)}` : ''}.${limit}${gap}`;
+  }
+  if (unknown) return 'Radar estimate: it cannot see part of your drive. It may rain there.';
+  return limit ? `Radar estimate: none seen up to ${at(end)}, but new showers can form.${limit}` : 'Radar estimate: none seen on your way, but new showers can form.';
 }
 
 let pins = [];
@@ -369,6 +436,8 @@ function render() {
   const ahead = rains.map((r, i) => passed(i) ? { kind: 'passed', pop: null } : r);
   if (nextUp >= 0) $('next').textContent = `Next: ${nameOf(nextUp)}, ${at(times[nextUp], nextUp)}, ${rains[nextUp].pop === null ? 'rain chance unknown' : `${rains[nextUp].pop}% rain`}`;
   declutter(ahead);
+  lookAhead(radar.ahead ?? null);
+  $('meet').textContent = meetRain(now); $('meet').hidden = !$('meet').textContent;
   const s = summarize(ahead), head = el('strong'), notes = [];
   if (s.max) head.textContent = `${s.missing || s.loading ? 'Highest known' : 'Highest'} rain chance ${s.max.pop}%, ${s.max.i === 0 ? 'at the start' : s.max.i === last ? 'at the end' : `on ${nameOf(s.max.i)}`}, ${at(times[s.max.i], s.max.i)}`;
   else head.textContent = s.loading ? 'Getting the forecast…' : 'Rain chance unknown for this drive';
@@ -386,7 +455,7 @@ function render() {
     const issued = oldest(e => e.forecast.updated ?? 0);
     bits.push(issued ? `Forecast issued ${ago(now - issued)}, checked ${ago(now - oldest(e => e.fetched))}.` : `Forecast checked ${ago(now - oldest(e => e.fetched))}.`);
   }
-  if (start - now > 15 * MIN) bits.push('Radar shows the past hour, not the time you leave.');
+  if (radar.until !== null && start > radar.until) bits.push('Radar only looks two hours ahead, so it stops before you leave.');
   if (driving) bits.push('Times ahead assume no traffic. Location only updates while this screen is open.');
   $('meta').textContent = bits.join(' ');
 }
@@ -416,7 +485,7 @@ $('follow').onclick = () => {
   if (state.trip) { state.trip.stopped = state.stopped; saveTrip(); } // "stop" outlives a reload
   follow(!state.watch); };
 $('recenter').onclick = () => { state.centered = true; $('recenter').hidden = true; if (state.fix) onFix(state.fix); };
-map.on('dragstart', () => { if (state.watch) { state.centered = false; $('recenter').hidden = false; } });
+map.on('dragstart', () => { if (state.looking) state.looking.moved = true; if (state.watch) { state.centered = false; $('recenter').hidden = false; } });
 const setStep = n => { state.departAt = stepToTime(Math.max(0, Math.min(96, n)), Date.now()); render(); };
 handleOnly($('slider'), setStep);
 $('map-later').onclick = () => setStep(0);
@@ -472,7 +541,7 @@ let radarTried = Date.now();
 function heartbeat() {
   if (document.hidden) return;
   const now = Date.now();
-  radar.label(); followNote(); render(); here.tick(); freshenHere(); freshenStart();
+  radar.tidy(); followNote(); render(); here.tick(); freshenHere(); freshenStart();
   if (now - radarTried > 2 * MIN) { radarTried = now; radar.refresh(); }
   const gaps = state.trip?.entries.some(e => e.error);
   if (state.trip && now - state.tried > (gaps ? 2 : 20) * MIN) loadForecasts();
