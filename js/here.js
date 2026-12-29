@@ -1,5 +1,5 @@
 import { LIMITS, MIN } from './config.js';
-import { rainAt, nextHours, whyStale, ago, clock, moment, metres, rainWord, rank } from './lib.js';
+import { rainAt, nextHours, whyStale, ago, clock, moment, metres, fallAt, fallWord, wintry, coldMonth, FALL, rank } from './lib.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
 
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
@@ -99,7 +99,11 @@ export class Here {
     if (Date.now() - this.tried > (this.entry.error ? 2 : 20) * MIN) this.refresh(); else this.render();
   }
 
+  /** What would be falling here now. */
+  kind(now) { return fallAt(this.entry, now, !!this.radar.region?.cold && coldMonth(now)); }
+
   async radarLine(now) {
+    const word = s => fallWord(s, this.kind(now)).toLowerCase();
     const r = await this.radar.sample(this.spot.lat, this.spot.lon);
     if (!r) return { bad: true, text: 'Radar did not load, so it may be raining.' };
     if (r.loading) return { loading: true, text: 'Checking radar…' };
@@ -109,12 +113,12 @@ export class Here {
     if (r.blank) return { bad: true, text: 'The radar image is empty, so it may be raining.' };
     if (this.spot.accuracy > 1000) return { bad: true, text: 'Your location is too rough to say what radar shows over you.' };
     if (now - this.spot.at > 5 * MIN) {
-      return { bad: true, text: `Radar shows ${r.echo ? '' : 'no '}rain where you were, not where you are now (${when}).` };
+      return { bad: true, text: `Radar shows ${r.echo ? word(r.echo) : `no ${FALL[this.kind(now)].noun}`} where you were, not where you are now (${when}).` };
     }
     // The answer above looks this far round the car too: the two must not seem to disagree.
-    const near = rank(r.near) > rank(r.echo) ? `${rainWord(r.near).toLowerCase()} within about 3 miles` : '';
+    const near = rank(r.near) > rank(r.echo) ? `${word(r.near)} within about 3 miles` : '';
     return r.echo
-      ? { text: `Radar shows ${rainWord(r.echo).toLowerCase()} over or beside you${near && `, and ${near}`} (${when}).` }
+      ? { text: `Radar shows ${word(r.echo)} over or beside you${near && `, and ${near}`} (${when}).` }
       : { text: `Radar shows no rain over you${near && `, but ${near}`} (${when}). It can miss light or low showers.` };
   }
 
@@ -122,8 +126,9 @@ export class Here {
     const run = ++this.run, now = Date.now(), { spot, entry } = this;
     const radar = await this.radarLine(now);
     if (run !== this.run || !this.spot) return; // a newer render has started, or the card was closed
-    const r = rainAt(entry, now, now);
-    const head = r.kind === 'loading' ? 'Getting the forecast…' : r.pop === null ? 'Rain chance unknown right now' : `${r.pop}% chance of rain this hour`;
+    const r = rainAt(entry, now, now), kind = this.kind(now);
+    if (kind !== 'rain') radar.text = wintry(radar.text);
+    const head = r.kind === 'loading' ? 'Getting the forecast…' : r.pop === null ? `${kind === 'rain' ? 'Rain chance' : `Chance of ${FALL[kind].noun}`} unknown right now` : `${r.pop}% chance of ${FALL[kind].noun} this hour`;
     const sky = [r.text, r.temp].filter(Boolean).join(', ');
     const next = nextHours(entry, now, 3);
     const old = now - spot.at > 5 * MIN;
@@ -150,7 +155,7 @@ export class Here {
     this.reveal = false;
     // Said once, so wait for radar too, but not for ever.
     if (!this.aloud || (radar.loading && now - this.aloud < 15000)) return;
-    if (radar.loading) this.spoken = this.spoken.replace(radar.text, 'Radar has not loaded, so it may be raining');
+    if (radar.loading) this.spoken = this.spoken.replace(radar.text, kind === 'rain' ? 'Radar has not loaded, so it may be raining' : 'Radar has not loaded, so it may be raining or snowing');
     this.aloud = 0; this.say();
   }
 }

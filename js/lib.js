@@ -40,7 +40,7 @@ export function progress(line, times, lat, lon) {
 }
 
 /** Points spaced evenly in driving time, start and destination included. */
-export function samplePoints(route, everySec = 600, maxPoints = 14) {
+export function samplePoints(route, everySec = 600, maxPoints = 24) {
   const coords = route.geometry.coordinates;
   const seg = route.legs.flatMap(l => l.annotation.duration);
   if (coords.length < 2 || seg.length !== coords.length - 1) {
@@ -86,11 +86,39 @@ export const badSnap = waypoints => waypoints.findIndex(w => w.distance > LIMITS
 
 export const hasFerry = route => route.legs.some(l => (l.steps || []).some(s => s.mode === 'ferry'));
 
+/** The radar layer for a place, or undefined where there is none. */
+export const radarFor = (radars, { lat, lon }) => radars.find(({ extent: [w, s, e, n] }) => lon >= w && lon <= e && lat >= s && lat < n);
+
+const settlement = r => r.category === 'place' || r.category === 'boundary';
+/** A bare name, not an address or "town, state". */
+export const bareName = q => !/[\d,]/.test(q);
+/**
+ * Which of several places a bare name means: the well-known one, unless a fair-sized one is much
+ * nearer. "Columbus" near Pittsburgh is Ohio's, not a village; "Rochester" near Minneapolis is Minnesota's.
+ */
+export function likeliest(results, q, near, least = .4) {
+  const score = r => (r.importance ?? 0) - metres([near.lon, near.lat], [+r.lon, +r.lat]) / 3e6;
+  const same = results.filter(r => settlement(r) && r.name?.toLowerCase() === q.toLowerCase() && r.importance >= least).sort((a, b) => score(b) - score(a));
+  return same.length ? [same[0], ...results.filter(r => r !== same[0])] : results;
+}
+/** Is the first answer a town well known enough to stop looking? */
+export const sureOf = (results, least) => !!results[0] && settlement(results[0]) && (results[0].importance ?? 1) >= least;
+
+const STATES = Object.fromEntries('Alabama AL,Alaska AK,Arizona AZ,Arkansas AR,California CA,Colorado CO,Connecticut CT,Delaware DE,District of Columbia DC,Florida FL,Georgia GA,Hawaii HI,Idaho ID,Illinois IL,Indiana IN,Iowa IA,Kansas KS,Kentucky KY,Louisiana LA,Maine ME,Maryland MD,Massachusetts MA,Michigan MI,Minnesota MN,Mississippi MS,Missouri MO,Montana MT,Nebraska NE,Nevada NV,New Hampshire NH,New Jersey NJ,New Mexico NM,New York NY,North Carolina NC,North Dakota ND,Ohio OH,Oklahoma OK,Oregon OR,Pennsylvania PA,Rhode Island RI,South Carolina SC,South Dakota SD,Tennessee TN,Texas TX,Utah UT,Vermont VT,Virginia VA,Washington WA,West Virginia WV,Wisconsin WI,Wyoming WY'
+  .split(',').map(s => [s.slice(0, -3), s.slice(-2)]));
+/** What to call a place that was typed as a bare name: with its state, so a wrong match shows. */
+export function placeLabel(q, { name, full }) {
+  // Only the part right before the country: Puerto Rico has a town called Florida.
+  const parts = full.split(', ').filter(x => x !== 'United States' && !/^\d/.test(x)), state = STATES[parts.at(-1)];
+  return state && bareName(q) ? `${name}, ${state}` : q;
+}
+
 /** "Ponce" returns the municipality's centre (in the hills) before the city. */
 export function orderPlaces(results) {
   const top = results[0];
   if (!top || top.category !== 'boundary') return results;
-  const town = results.find(r => r.category === 'place' && r.name === top.name);
+  const town = results.find(r => r.category === 'place' && r.name === top.name
+    && metres([+top.lon, +top.lat], [+r.lon, +r.lat]) < 40000); // and not its namesake in another state
   return town ? [town, ...results.filter(r => r !== town)] : results;
 }
 
@@ -129,6 +157,48 @@ export function rainAt(entry, t, now) {
   const res = { kind: 'ok', pop: h.pop, text: h.text, temp: h.temp };
   return old ? { ...res, kind: 'stale', why: old } : res;
 }
+
+/* ---------- rain, snow or ice ---------- */
+
+export const FALL = {
+  rain: { noun: 'rain', falling: 'raining' },
+  mix: { noun: 'rain or snow', falling: 'raining or snowing' },
+  snow: { noun: 'snow or ice', falling: 'snowing' },
+};
+/**
+ * What would fall at time t: 'rain', 'mix' or 'snow' (which includes ice). Radar cannot tell them
+ * apart, so this is the forecast's words and temperature. `cold`: say "mix" when there is no forecast.
+ */
+export function fallAt(entry, t, cold = false) {
+  const h = entry?.forecast?.periods.find(p => p.s <= t && t < p.e);
+  if (!h) return cold ? 'mix' : 'rain';
+  const text = h.text.replace(/freezing fog/i, ''), m = /^(-?\d+)°([FC])/.exec(h.temp);
+  const f = m ? (m[2] === 'C' ? m[1] * 1.8 + 32 : +m[1]) : null;
+  if (/freezing|sleet|\bice\b|icy|blizzard|wintry/i.test(text)) return 'snow';
+  if (f !== null && f <= 32) return 'snow'; // rain included: it freezes on the road
+  if (/snow|flurr/i.test(text)) return /rain|shower/i.test(text.replace(/snow showers?/ig, '')) ? 'mix' : 'snow';
+  if (f === null) return cold ? 'mix' : 'rain';
+  return f <= 39 ? 'mix' : 'rain';
+}
+/** Without a forecast to ask: could it be snowing? */
+export const coldMonth = t => { const m = new Date(t).getMonth(); return m < 5 || m > 8; };
+/** Forecast words that mean slippery roads, whatever the chance of rain says. */
+export const icy = text => /freezing|sleet|\bice\b|icy|blowing snow|blizzard|wintry/i.test(text || '');
+
+/** Strength words only for rain. For snow only "heavy" is safe to say: pale colours can be heavy snow too. */
+export const fallWord = (s, kind) => {
+  const { noun } = FALL[kind];
+  return kind === 'rain' ? rainWord(s) : s === HEAVY ? `Heavy ${noun}` : noun[0].toUpperCase() + noun.slice(1);
+};
+/** Fixed sentences, reworded where it could be snowing. */
+export const wintry = text => text
+  .replace(/may be raining/g, 'may be raining or snowing').replace(/whether it is raining/g, 'whether it is raining or snowing')
+  .replace(/may rain there/g, 'may rain or snow there').replace(/still raining/g, 'still falling')
+  .replace(/if rain is ahead/g, 'if rain or snow is ahead').replace(/if it is raining/g, 'if it is raining or snowing')
+  .replace(/New showers can form/g, 'New rain or snow can form, and radar can miss low snow')
+  .replace(/too little rain to track/g, 'too little falling to track').replace(/no rain over/g, 'no rain or snow over')
+  .replace(/light or low showers/g, 'light rain and low snow').replace(/no rain or no (radar|data)/g, 'nothing falling or no $1')
+  .replace(/No forecast for any point on this route. It may be raining(?! or)/g, 'No forecast for any point on this route. It may be raining or snowing');
 
 /** Why a forecast is too old to trust quietly, or ''. */
 export function whyStale(entry, now) {
@@ -260,6 +330,14 @@ function alike(a, b, dx, dy, skip) {
   }
   const va = aa - sa * sa / n, vb = bb - sb * sb / n;
   return n < all / 2 || va < 1e-6 || vb < 1e-6 ? 0 : (ab - sa * sb / n) / Math.sqrt(va * vb);
+}
+
+/** Part of a grid, for following the weather near the car instead of a thousand miles away. */
+export function crop({ w, h, v }, x0, y0, x1, y1) {
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(w, Math.ceil(x1)); y1 = Math.min(h, Math.ceil(y1));
+  const W = Math.max(0, x1 - x0), H = Math.max(0, y1 - y0), out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) out.set(v.subarray((y + y0) * w + x0, (y + y0) * w + x1), y * W);
+  return { w: W, h: H, v: out };
 }
 
 /**

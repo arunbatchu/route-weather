@@ -4,15 +4,15 @@ export const CONFIG = {
   geocoder: 'https://nominatim.openstreetmap.org/search',
   router: 'https://router.project-osrm.org/route/v1/driving/',
   nws: 'https://api.weather.gov',
-  radar: 'https://opengeo.ncep.noaa.gov/geoserver/carib/ows',
-  radarLayer: 'carib_bref_qcd',
-  // Published extent of the Caribbean layer: [west, south, east, north]
-  radarExtent: [-90, 10, -60, 25],
-  radarPad: 1, // degrees loaded beyond the view, so rain can move in from outside it
-  // Searched first; the rest of the US only if nothing matches here.
+  // extent: what NOAA publishes, [west, south, east, north]. pad: degrees loaded beyond the view,
+  // so rain can move in from outside it (mainland weather moves faster). cold: it can snow here.
+  radars: [
+    { id: 'conus', url: 'https://opengeo.ncep.noaa.gov/geoserver/conus/ows', layer: 'conus_bref_qcd', extent: [-130, 23, -60, 50], pad: 1.6, cold: true },
+    { id: 'carib', url: 'https://opengeo.ncep.noaa.gov/geoserver/carib/ows', layer: 'carib_bref_qcd', extent: [-90, 10, -60, 23], pad: 1, tz: 'America/Puerto_Rico' },
+  ],
+  // Where the app opens, and searches first, until it has been used somewhere else.
   homeBox: [-68, 17.6, -64.5, 18.7],
   homeView: [[17.85, -67.35], [18.6, -65.5]],
-  homeTz: 'America/Puerto_Rico',
 };
 export const MIN = 60e3, HOUR = 3600e3;
 export const LIMITS = {
@@ -22,6 +22,7 @@ export const LIMITS = {
   heavyLater: 60 * MIN,
   forecastIssued: 12 * HOUR,  // NWS has not updated the forecast in this long
   forecastFetched: 1 * HOUR,  // this phone has not managed to re-check in this long
+  scan: 180 * MIN,            // without an estimate: how far along the drive to look for rain now
   cacheKeep: 24 * HOUR,
   snapMeters: 2000,           // router moved the start/end further than this: reject
 };

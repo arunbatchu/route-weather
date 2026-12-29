@@ -84,8 +84,10 @@ test('an endpoint moved across the sea is rejected', () => {
 });
 
 test('the town wins over the municipality centre', () => {
-  const r = lib.orderPlaces([{ name: 'Ponce', category: 'boundary' }, { name: 'Ponce', category: 'place', type: 'city' }]);
+  const r = lib.orderPlaces([{ name: 'Ponce', category: 'boundary', lat: '18.0668', lon: '-66.6140' }, { name: 'Ponce', category: 'place', type: 'city', lat: '18.0130', lon: '-66.6144' }]);
   assert.equal(r[0].category, 'place');
+  const oh = { name: 'Columbus', category: 'boundary', lat: '39.96', lon: '-83.00' }, pa = { name: 'Columbus', category: 'place', lat: '41.94', lon: '-79.58' };
+  assert.equal(lib.orderPlaces([oh, pa])[0], oh); // a namesake in another state is not its centre
 });
 
 test('departure steps: 0 is now, the rest are clock quarter hours', () => {
@@ -189,4 +191,48 @@ test('radar colours: heavy is never called light, on the legend and as measured'
   const px = (...cs) => new Uint8ClampedArray(cs.flat());
   assert.equal(lib.strongest(px([0, 200, 0, 255], [128, 128, 128, 255])), 1); // light beside unknown: not "light"
   assert.equal(lib.rainLater({ w: 3, h: 3, k: Uint8Array.of(0, 0, 0, 0, 2, 1, 0, 0, 0) }, { vx: 0, vy: 0 }, 1.5, 1.5, 0), 1);
+});
+
+test('rain, snow or ice from the forecast words and temperature', () => {
+  const on = (text, temp) => ({ forecast: { periods: [{ s: 0, e: 10, text, temp }] } }), k = (text, temp) => lib.fallAt(on(text, temp), 5);
+  assert.equal(k('Slight Chance Rain Showers', '55°F'), 'rain');
+  assert.equal(k('Chance Rain Showers', '30°F'), 'snow'); // rain that freezes
+  assert.equal(k('Rain', '37°F'), 'mix');
+  assert.equal(k('Rain And Snow Likely', '36°F'), 'mix');
+  assert.equal(k('Chance Snow Showers', '41°F'), 'snow');
+  assert.equal(k('Freezing Rain', '33°F'), 'snow');
+  assert.equal(k('Chance Wintry Mix', '36°F'), 'snow'); assert.ok(lib.icy('Chance Wintry Mix'));
+  assert.equal(k('Rain And Snow', '30°F'), 'snow');
+  assert.ok(lib.coldMonth(Date.UTC(2026, 11, 15)) && lib.coldMonth(Date.UTC(2026, 3, 15)) && !lib.coldMonth(Date.UTC(2026, 6, 15)));
+  assert.match(lib.wintry('That can mean no rain or no data.'), /nothing falling or no data/);
+  assert.equal(k('Areas Of Freezing Fog', '45°F'), 'rain'); // fog says nothing about what falls
+  assert.equal(k('Cloudy', '-4°F'), 'snow');
+  assert.equal(k('Cloudy', '1°C'), 'mix');
+  assert.equal(lib.fallAt({}, 5), 'rain'); assert.equal(lib.fallAt({}, 5, true), 'mix');
+  assert.equal(lib.fallAt(on('Rain', ''), 5, true), 'mix');
+  assert.ok(lib.icy('Areas Of Freezing Fog') && lib.icy('Patchy Blowing Snow') && !lib.icy('Slight Chance Snow Showers'));
+  for (const s of [1, lib.LIGHT, lib.MODERATE]) assert.equal(lib.fallWord(s, 'snow'), 'Snow or ice');
+  assert.equal(lib.fallWord(lib.HEAVY, 'snow'), 'Heavy snow or ice');
+  assert.equal(lib.fallWord(lib.LIGHT, 'rain'), 'Light rain');
+});
+
+test('places: the right radar, the likeliest town, and its state', async () => {
+  const { CONFIG } = await import('../js/config.js'), at = (lat, lon) => lib.radarFor(CONFIG.radars, { lat, lon })?.id;
+  assert.equal(at(18.4, -66.1), 'carib');
+  for (const p of [[44.98, -93.27], [46.5, -84.35], [47.5, -88], [39.96, -83], [40.44, -80], [39.95, -75.17], [25.8, -80.2]]) assert.equal(at(...p), 'conus', p);
+  assert.equal(at(61.2, -149.9), undefined);
+  const t = (name, lat, lon, importance) => ({ name, lat, lon, importance, category: 'boundary' });
+  const near = { lat: 45, lon: -93.3 }, ny = t('Rochester', 43.2, -77.6, .65), mn = t('Rochester', 44, -92.5, .55);
+  assert.equal(lib.likeliest([ny, mn], 'rochester', near)[0], mn);
+  const street = { name: 'Detroit', lat: 45, lon: -93, importance: .1, category: 'highway' }, city = t('Detroit', 42.3, -83, .77);
+  assert.equal(lib.likeliest([street, city], 'Detroit', near)[0], city);
+  const place = { name: 'Pittsburgh', full: 'Pittsburgh, Allegheny County, Pennsylvania, United States' };
+  assert.equal(lib.placeLabel('pittsburgh', place), 'Pittsburgh, PA');
+  assert.equal(lib.placeLabel('12 Main St, Pittsburgh', place), '12 Main St, Pittsburgh');
+  assert.equal(lib.placeLabel('Ponce', { name: 'Ponce', full: 'Ponce, Puerto Rico, United States' }), 'Ponce');
+  assert.equal(lib.placeLabel('Buffalo', { name: 'Buffalo', full: 'Buffalo, Erie County, New York, 14202, United States' }), 'Buffalo, NY');
+  assert.equal(lib.placeLabel('Florida', { name: 'Florida', full: 'Florida, Puerto Rico, 00650, United States' }), 'Florida');
+  assert.equal(lib.placeLabel('Washington', { name: 'Washington', full: 'Washington, Washington County, Pennsylvania, 15301, United States' }), 'Washington, PA');
+  const g = lib.crop({ w: 4, h: 3, v: Float32Array.from({ length: 12 }, (_, i) => i) }, 1, 1, 9, 9);
+  assert.deepEqual([g.w, g.h, ...g.v], [3, 2, 5, 6, 7, 9, 10, 11]);
 });

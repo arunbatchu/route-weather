@@ -28,7 +28,7 @@ const fc = (pops, updated = NOW - 36e5) => ({ properties: { updateTime: new Date
 
 const browser = await chromium.launch();
 async function open(o = {}, opts = {}) {
-  const ctx = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce', serviceWorkers: opts.sw ? 'allow' : 'block', ...(o.gps && { geolocation: o.gps, permissions: ['geolocation'] }) });
+  const ctx = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce', timezoneId: o.device ?? 'America/Puerto_Rico', serviceWorkers: opts.sw ? 'allow' : 'block', ...(o.gps && { geolocation: o.gps, permissions: ['geolocation'] }) });
   const page = await ctx.newPage(), seen = [], errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.clock.install({ time: o.now ?? NOW });
@@ -38,11 +38,11 @@ async function open(o = {}, opts = {}) {
     const u = new URL(r.request().url()); seen.push(u);
     const send = v => v == null ? r.fulfill({ status: 502, body: 'down' }) : r.fulfill({ status: 200, headers: { ...cors, 'content-type': Buffer.isBuffer(v) ? 'image/png' : 'application/json' }, body: Buffer.isBuffer(v) || typeof v === 'string' ? v : JSON.stringify(v) });
     if (u.host.startsWith('tile.')) return send(blank);
-    if (u.host.startsWith('nominatim')) return send(place(u.searchParams.get('q')));
+    if (u.host.startsWith('nominatim')) return send(S.places ? S.places(u.searchParams) : place(u.searchParams.get('q')));
     if (u.host.startsWith('router')) return send(S.osrm);
-    if (u.pathname.startsWith('/points/')) return S.points === null || (S.point && !S.point(1)) ? send(null) : send({ properties: { ...point.properties, forecastHourly: S.point ? S.point(+u.pathname.split('/')[2].split(',')[0]) : `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
+    if (u.pathname.startsWith('/points/')) return S.points === null || (S.point && !S.point(1)) ? send(null) : send({ properties: { ...point.properties, ...(S.tz && { timeZone: S.tz(+u.pathname.split('/')[2].split(',')[0]) }), forecastHourly: S.point ? S.point(+u.pathname.split('/')[2].split(',')[0]) : `https://api.weather.gov/gridpoints/SJU/${grid++}/forecast/hourly` } });
     if (u.host === 'api.weather.gov') return send(await S.nws(+u.pathname.split('/')[3]));
-    if (u.searchParams.get('request') === 'GetCapabilities') return send(S.caps);
+    if (u.searchParams.get('request') === 'GetCapabilities') return send(u.pathname.includes('/conus/') ? S.caps?.replaceAll('carib_bref', 'conus_bref') : S.caps);
     return send(await S.frame(u.searchParams.get('time'), u.searchParams));
   });
   // Retry back-off runs on the fake clock; keep it moving.
@@ -50,7 +50,7 @@ async function open(o = {}, opts = {}) {
   await page.goto(base);
   const text = id => page.locator(id).innerText();
   return { page, ctx, S, seen, errors, text, close: () => { clearInterval(pump); return ctx.close(); },
-    async go() { await page.fill('#from', 'Old San Juan'); await page.fill('#to', 'Ponce'); await page.click('#go'); await page.waitForFunction(() => !document.querySelector('#trip').hidden && !document.querySelector('#refresh').disabled && !document.querySelector('.loading') && !/Loading/.test(document.querySelector('#radar-time').textContent), null, { timeout: 25000 }); } };
+    async go(from = 'Old San Juan', to = 'Ponce') { await page.fill('#from', from); await page.fill('#to', to); await page.click('#go'); await page.waitForFunction(() => !document.querySelector('#trip').hidden && !document.querySelector('#refresh').disabled && !document.querySelector('.loading') && !/Loading/.test(document.querySelector('#radar-time').textContent), null, { timeout: 25000 }); } };
 }
 
 const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
@@ -323,13 +323,13 @@ Object.assign(cases, {
     assert.equal(await a.page.locator('#stops .passed').count(), 0);
     return a;
   },
-  async 'following on the mainland says there is no radar, without a flood'() {
-    const a = await open({ gps: { latitude: 28.5, longitude: -81.4, accuracy: 10 } });
+  async 'following where there is no radar says so, without a flood'() {
+    const a = await open({ gps: { latitude: 61.2, longitude: -149.9, accuracy: 10 } });
     await a.page.locator('#radar-time', { hasText: 'Latest' }).waitFor({ timeout: 10000 });
     await a.page.click('#follow');
     await a.page.locator('#radar-time', { hasText: 'No radar here' }).waitFor({ timeout: 10000 });
     const n = a.seen.length;
-    for (let i = 1; i < 6; i++) { await a.ctx.setGeolocation({ latitude: 28.5 + i / 100, longitude: -81.4, accuracy: 10 }); await a.page.waitForTimeout(100); }
+    for (let i = 1; i < 6; i++) { await a.ctx.setGeolocation({ latitude: 61.2 + i / 100, longitude: -149.9, accuracy: 10 }); await a.page.waitForTimeout(100); }
     assert.equal(a.seen.slice(n).filter(u => u.host.startsWith('opengeo')).length, 0);
     return a;
   },
@@ -734,6 +734,8 @@ Object.assign(cases, {
 // answer below has one right wording.
 const M = (lon, lat) => [6378137 * lon * Math.PI / 180, 6378137 * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
 /** blobs: [lat, lon, radius, colour, dx, dy] in map metres where they are at NOW; vx, vy a minute. */
+/** Several groups, each moving its own way: [[blobs, vx], ...]. */
+const paint2 = groups => (time, q) => { const min = (Date.parse(time) - NOW) / 6e4; return paint(groups.flatMap(([g, vx]) => g.map(([lat, lon, rad, c]) => [lat, lon, rad, c, vx * min])))(time, q); };
 function paint(blobs, vx = 0, vy = 0) {
   return (time, q) => {
     const [x1, y1, x2, y2] = q.get('bbox').split(',').map(Number), w = +q.get('width'), h = +q.get('height'), min = (Date.parse(time) - NOW) / 6e4;
@@ -862,6 +864,169 @@ Object.assign(cases, {
     await a.page.click('#later'); // it arrives when the air there will have come from beyond the image
     assert.match(await a.text('#meet'), /cannot see part of your drive/);
     return a;
+  },
+});
+
+// The mainland: another radar layer, time zones, snow, and many towns of the same name.
+const osrmMN = JSON.parse(fx('osrm-minneapolis-duluth.json')), roadMN = osrmMN.routes[0].geometry.coordinates, timesMN = vertexTimes(osrmMN.routes[0]);
+const iMN = min => timesMN.findIndex(t => t >= min * 60), atMN = min => ({ latitude: roadMN[iMN(min)][1], longitude: roadMN[iMN(min)][0], accuracy: 12 });
+const onMN = (min, r, c) => { const [lon, lat] = roadMN[iMN(min)]; return [lat, lon, r, c]; };
+const west = Array.from({ length: 30 }, (_, i) => [44.6 + (i * 104729 % 997 / 997) * 2.6, -95.5 + (i * 7919 % 1000 / 1000) * 1, 5000 + i * 37 % 9 * 1200, LT]);
+const wx = (pop, text, temp) => () => { const f = fc(Array(14).fill(pop)); for (const p of f.properties.periods) Object.assign(p, { shortForecast: text, temperature: temp, temperatureUnit: 'F' }); return f; };
+const town = (name, state, lat, lon, importance, type = 'boundary') => ({ place_id: name + state + type, name, display_name: `${name}, Some County, ${state}, 55401, United States`, lat: String(lat), lon: String(lon), category: type, importance });
+const MPLS = town('Minneapolis', 'Minnesota', 44.98, -93.27, .7), DUL = town('Duluth', 'Minnesota', 46.79, -92.1, .6);
+const MN = o => ({ osrm: osrmMN, device: 'America/Chicago', tz: () => 'America/Chicago', places: q => [q.get('q') === 'Duluth' ? DUL : MPLS], ...o });
+const goMN = a => a.go('Minneapolis', 'Duluth');
+const driveMN = async (a, min) => { await a.ctx.setGeolocation(atMN(min)); await a.page.click('#follow'); await a.page.locator('#trail').waitFor(); };
+const allText = a => a.page.evaluate(() => document.body.innerText);
+Object.assign(cases, {
+  async 'Minnesota: mainland radar, Central time, storm ahead'() {
+    const a = await open(MN({ gps: atMN(10), nws: wx(20, 'Chance Rain Showers', 55), frame: paint([onMN(35, 6000, HV), ...west]) })); await goMN(a); await lookReady(a);
+    const maps = a.seen.filter(u => u.searchParams.get('request') === 'GetMap').slice(-5);
+    assert.ok(maps.every(u => u.pathname.includes('/conus/') && u.searchParams.get('layers') === 'conus_bref_qcd'));
+    assert.match(await a.text('#leave'), /10:51\sAM CST/); assert.match(await a.text('#radar-note'), /10:48\sAM$/);
+    assert.match(await a.text('#route-name'), /^Minneapolis, MN → Duluth, MN$/);
+    await driveMN(a, 10);
+    assert.match(await a.text('#answer'), /^Heavy rain possible in about \d+ min[\s\S]*until about 11:\d\d\sAM|^Heavy rain possible in about \d+ min[\s\S]*briefly/);
+    assert.doesNotMatch(await allText(a), /snow/i);
+    return a;
+  },
+  async 'snow: never called light, and the page says colors understate it'() {
+    for (const [c, re] of [[LT, /^Snow or ice near you now/], [HV, /^Heavy snow or ice near you now/]]) {
+      const a = await open(MN({ gps: atMN(20), nws: wx(60, 'Light Snow Likely', 27), frame: paint([onMN(20, 9000, c), ...west]) })); await goMN(a); await driveMN(a, 20); await a.page.click('#here-btn');
+      assert.match(await a.text('#answer'), re);
+      assert.match(await a.text('#key-note'), /pale colors can still be heavy/);
+      await a.page.locator('#here-body', { hasText: /60% chance of snow or ice this hour[\s\S]*Radar shows (heavy )?snow or ice over or beside you/ }).waitFor({ timeout: 15000 });
+      assert.doesNotMatch(await allText(a), /Light rain|light snow or ice/); await a.close();
+    }
+    const a = await open(MN({ nws: wx(40, 'Chance Rain', 37), frame: paint([onMN(30, 6000, HV), ...west]) })); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#answer'), /^Heavy rain or snow possible about/);
+    return a;
+  },
+  async 'freezing fog at 1% still warns of ice'() {
+    const a = await open(MN({ nws: wx(1, 'Areas Of Freezing Fog', 28), frame: paint(west) })); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#answer'), /^Highest chance of snow or ice 1%[\s\S]*Areas of freezing fog forecast about 10:51\sAM\. Roads may be icy/);
+    assert.match(await a.text('#meet'), /radar can miss low snow/);
+    return a;
+  },
+  async 'winter with no forecast: could be rain or snow'() {
+    const a = await open(MN({ nws: () => null, frame: paint([onMN(0, 6000, LT), ...west]) })); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#answer'), /^Rain or snow at the start now[\s\S]*may be raining or snowing/);
+    return a;
+  },
+  async 'a snowy stretch is named when the highest number is rain'() {
+    const a = await open(MN({ point: lat => `https://api.weather.gov/gridpoints/DLH/${Math.round(lat * 1000)}/forecast/hourly`, nws: g => g > 46400 ? wx(50, 'Chance Snow', 29)() : wx(80, 'Rain', 45)(), frame: paint(west) })); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^80% chance of rain[\s\S]*50% chance of snow or ice about/);
+    return a;
+  },
+  async 'crossing a time zone: every time names its zone'() {
+    const a = await open(MN({ gps: atMN(10), tz: lat => lat > 46 ? 'America/Detroit' : 'America/Chicago', nws: wx(30, 'Rain', 50), frame: paint([onMN(120, 9000, HV), ...west]) })); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^Rain about 1:\d\d\sPM EST/); // 11:5x Central is already 12:5x there
+    const times = await a.page.locator('#stops time').allInnerTexts();
+    assert.match(times[0], /CST$/); assert.match(times.at(-1), /EST$/); assert.ok(times.every(t => /[CE]ST$/.test(t)));
+    assert.match(await a.text('#radar-note'), /CST$/);
+    await driveMN(a, 130); await a.page.locator('#radar-note', { hasText: 'EST' }).waitFor({ timeout: 10000 });
+    return a;
+  },
+  async 'a bare town name means the well-known one, and shows its state'() {
+    const PGH = town('Pittsburgh', 'Pennsylvania', 40.44, -79.99, .75), COL = town('Columbus', 'Ohio', 39.96, -83, .73);
+    const asked = [], a = await open(MN({ places: q => { asked.push(q.get('q')); return q.get('q') === 'Columbus' ? [town('Columbus', 'Pennsylvania', 41.94, -79.58, .3), town('Columbus', 'Pennsylvania', 41.9, -79.6, .3, 'place'), ...(q.get('viewbox') ? [] : [COL])] : [PGH]; }, nws: wx(10, 'Cloudy', 50) }));
+    await a.go('Pittsburg', 'Columbus');
+    assert.match(await a.text('#route-name'), /^Pittsburgh, PA → Columbus, OH$/);
+    assert.ok(asked.includes('Pittsburgh') && asked.filter(q => q === 'Columbus').length === 2);
+    assert.match(await a.page.locator('#places select').first().inputValue(), /^0$/); // the villages stay on offer
+    return a;
+  },
+  async 'opens where it was last used'() {
+    const a = await open(MN({ nws: wx(10, 'Cloudy', 50) })); await goMN(a); await a.page.click('#edit'); await a.page.click('#clear');
+    await a.page.reload(); await a.page.locator('#radar-time', { hasText: 'Latest' }).waitFor({ timeout: 15000 });
+    assert.ok(a.seen.filter(u => u.host.startsWith('opengeo')).at(-1).pathname.includes('/conus/'));
+    const [, y] = a.seen.filter(u => u.searchParams.get('bbox')).at(-1).searchParams.get('bbox').split(',').map(Number); assert.ok(y > 5e6);
+    return a;
+  },
+});
+
+// Found by review of the mainland version.
+const north = (south, up) => MN({ point: lat => `https://api.weather.gov/gridpoints/DLH/${Math.round(lat * 1000)}/forecast/hourly`, nws: g => (g > 46000 ? up : south)() });
+Object.assign(cases, {
+  async 'snow later is named even while radar shows rain now'() {
+    for (const more of [west, []]) { // with and without a look-ahead
+      const a = await open({ ...north(wx(40, 'Rain', 45), wx(90, 'Heavy Snow', 27)), frame: paint([onMN(0, 6000, LT), ...more]) }); await goMN(a); await settled(a);
+      assert.match(await a.text('#summary'), /^Light rain at the start now\s+90% chance of snow or ice about 1\d:\d\d\s[AP]M/); await a.close();
+    }
+    const a = await open({ ...north(wx(80, 'Rain', 45), wx(70, 'Chance Wintry Mix', 31)), gps: atMN(10), frame: paint(west) }); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^80% chance of rain[\s\S]*Chance wintry mix forecast[\s\S]*Roads may be icy[\s\S]*70% chance of snow or ice/);
+    await driveMN(a, 10); await a.ctx.setGeolocation({ latitude: 45.3, longitude: -94, accuracy: 10 });
+    await a.page.locator('#summary', { hasText: 'Can’t tell' }).waitFor({ timeout: 10000 });
+    assert.match(await a.text('#summary'), /70% chance of snow or ice/);
+    return a;
+  },
+  async 'a chosen destination stays chosen when rerouting from elsewhere'() {
+    const NY = town('Rochester', 'New York', 43.16, -77.61, .65), MNR = town('Rochester', 'Minnesota', 44.02, -92.47, .56), MI = town('Rochester', 'Michigan', 42.68, -83.13, .5);
+    let list = [MNR, NY]; const a = await open(MN({ gps: atMN(0), places: () => list, nws: wx(10, 'Cloudy', 50) })); await a.go('', 'Rochester');
+    assert.match(await a.text('#route-name'), /Rochester, MN$/);
+    await a.page.locator('#places select').selectOption('1'); await a.page.locator('#route-name', { hasText: 'Rochester, NY' }).waitFor({ timeout: 15000 });
+    list = [MI]; await a.ctx.setGeolocation({ latitude: 41.7, longitude: -83.5, accuracy: 10 });
+    await a.page.waitForTimeout(5500); // a fix under 5 s old would be reused
+    const n = a.seen.length; await a.page.click('#reroute');
+    await a.page.waitForFunction(() => !document.querySelector('#reroute').disabled); await a.page.waitForTimeout(500);
+    assert.match(await a.text('#route-name'), /Rochester, NY$/); assert.equal(await a.page.locator('#error').isVisible(), false);
+    assert.ok(a.seen.slice(n).some(u => u.host.startsWith('router') && u.pathname.includes('-83.5,41.7;-77.61,43.16')));
+    await a.page.click('#edit'); await a.page.click('#go'); await a.page.locator('#edit').waitFor({ timeout: 15000 });
+    assert.match(await a.text('#route-name'), /Rochester, NY$/);
+    return a;
+  },
+  async 'a village found while search was failing is not remembered'() {
+    let down = true; const PA = town('Columbus', 'Pennsylvania', 41.94, -79.58, .3), OH = town('Columbus', 'Ohio', 39.96, -83, .73);
+    const a = await open(MN({ places: q => q.get('q') !== 'Columbus' ? [MPLS] : q.get('viewbox') ? [PA] : down ? null : [OH], nws: wx(10, 'Cloudy', 50) })); await a.go('Minneapolis', 'Columbus');
+    assert.match(await a.text('#route-name'), /Columbus, PA$/); // its state shows
+    down = false; await a.page.click('#edit'); await a.page.click('#go'); await a.page.locator('#route-name', { hasText: 'Columbus, OH' }).waitFor({ timeout: 15000 });
+    return a;
+  },
+  async 'phone in Puerto Rico, trip in Minnesota: each keeps its own radar and clock'() {
+    const a = await open(MN({ device: 'America/Puerto_Rico', gps: at(900), nws: wx(60, 'Snow', 25), frame: paint(west) })); await goMN(a);
+    assert.match(await a.text('#radar-note'), /10:48\sAM CST$/); assert.match(await a.page.locator('#stops time').first().innerText(), /CST$/);
+    const last = () => a.seen.filter(u => u.searchParams.get('request') === 'GetMap').at(-1).pathname;
+    await a.page.click('#here-btn'); await a.page.locator('#radar-note', { hasText: /12:48\sPM/ }).waitFor({ timeout: 15000 });
+    assert.match(last(), /carib/); assert.doesNotMatch(await a.text('#key-note'), /snow/);
+    await a.page.click('#here-close'); await a.page.locator('#radar-note', { hasText: /10:48\sAM CST/ }).waitFor({ timeout: 15000 });
+    assert.match(last(), /conus/);
+    return a;
+  },
+  async 'weather here on the mainland without a route: snow words in winter, not in July'() {
+    const a = await open(MN({ gps: atMN(20), nws: wx(60, 'Snow', 20), frame: paint([onMN(20, 9000, LT)]) })); await a.page.click('#here-btn');
+    await a.page.locator('#key-note', { hasText: 'pale colors can still be heavy' }).waitFor({ timeout: 15000 });
+    await a.page.locator('#here-body', { hasText: 'Radar shows snow or ice over' }).waitFor({ timeout: 15000 });
+    a.S.caps = null; await a.page.clock.setSystemTime(NOW + 6.5 * 6e4); await a.page.evaluate(() => { navigator.permissions.query = async () => ({ state: 'denied' }); }); await a.page.clock.runFor(16000);
+    await a.page.locator('#here-body', { hasText: 'Radar shows snow or ice where you were' }).waitFor({ timeout: 15000 }); await a.close();
+    const JULY = Date.parse('2026-07-28T16:51:00Z'), b = await open(MN({ gps: atMN(20), now: JULY, nws: () => null, caps: caps.replaceAll('2026-12-28', '2026-07-28') }));
+    await b.page.click('#here-btn'); await b.page.locator('#here-body', { hasText: 'Rain chance unknown' }).waitFor({ timeout: 25000 });
+    assert.doesNotMatch(await allText(b), /snow/i);
+    return b;
+  },
+  async 'opens on the mainland in winter with the snow warning'() {
+    const a = await open(MN({ nws: wx(10, 'Cloudy', 20), frame: paint(west) })); await goMN(a); await a.page.click('#edit'); await a.page.click('#clear');
+    await a.page.locator('#key-note', { hasText: 'pale colors' }).waitFor({ timeout: 15000 });
+    a.S.frame = () => blank; await a.page.reload(); await a.page.locator('#radar-warn', { hasText: 'nothing falling or no data' }).waitFor({ timeout: 15000 });
+    return a;
+  },
+  async 'movement comes from the weather near the car, in squares of the same real size'() {
+    // Near the road rain moves east; a bigger system in the east of the image moves west.
+    const far = Array.from({ length: 60 }, (_, i) => [44.4 + (i * 104729 % 997 / 997) * 3, -90.3 + (i * 7919 % 1000 / 1000) * .5, 8000 + i % 7 * 2500, LT]), near = paint(west, 900), other = paint(far, -900);
+    const a = await open(MN({ nws: wx(20, 'Rain', 50), frame: near })); await goMN(a); await lookReady(a);
+    const got = await a.page.evaluate(async () => {
+      const { Radar } = await import('./js/radar.js'), el = () => document.createElement('input'), box = el(); document.createElement('div').append(box);
+      const map = L.map(document.createElement('div')).setView([45, -93], 6), make = () => { const r = new Radar(map, { play: el(), scrub: box, time: el(), note: el(), warn: el(), key: el() }); map.getPane('radar').remove(); r.refresh = () => {}; return r; };
+      const cell = (s, n, w, e) => { const r = make(); r.setArea([w, s, e, n]); return r.cell; };
+      return cell(44, 48, -94, -92) / cell(17.3, 19.3, -67, -65);
+    });
+    assert.ok(Math.abs(got - Math.cos(18.3 * Math.PI / 180) / Math.cos(46 * Math.PI / 180)) < .01, got);
+    const shift = async a => { const n = +await a.page.locator('#scrub').inputValue(), [x] = await visible(a); await a.page.locator('#scrub').fill(String(n + 5)); const [y] = await visible(a); return y.x - x.x; };
+    assert.ok(await shift(a) > 0); await a.close();
+    const mix = (t, q) => paint2([[west, 900], [far, -900]])(t, q);
+    const b = await open(MN({ nws: wx(20, 'Rain', 50), frame: mix })); await goMN(b); await lookReady(b);
+    assert.ok(await shift(b) > 0, 'followed the far system');
+    return b;
   },
 });
 

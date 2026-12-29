@@ -1,10 +1,10 @@
 import { CONFIG, LIMITS, MIN } from './config.js';
-import { radarTimes, chooseFrames, isBlank, strongest, rainGrid, rainMotion, rainLater, merc, ago, clock } from './lib.js';
+import { radarTimes, chooseFrames, isBlank, strongest, radarFor, crop, wintry, coldMonth, rainGrid, rainMotion, rainLater, merc, ago, clock } from './lib.js';
 import { get, pool } from './net.js';
 import { handleOnly } from './touch.js';
 
-const CELL = 2000; // metres on the map, for tracking movement
-const KEY = 'No color can mean no rain or no radar data.';
+const CELL = 2000; // metres on the map at Puerto Rico's latitude, for tracking movement
+const KEY = 'No color can mean no rain or no radar data.', SNOW = ' For snow, pale colors can still be heavy.';
 /** Rounded to 5 minutes: an estimate should not look exact. */
 const soon = ms => {
   const m = Math.max(5, Math.round(ms / MIN / 5) * 5), h = Math.floor(m / 60);
@@ -48,9 +48,15 @@ export class Radar {
 
   /** Area to load: [west, south, east, north], clipped to what the layer publishes. */
   setArea([w, s, e, n]) {
-    const x = CONFIG.radarExtent;
+    this.region = radarFor(CONFIG.radars, { lat: (s + n) / 2, lon: (w + e) / 2 });
+    // How to word and time things here, until a route on this radar knows better.
+    this.cold = !!this.region?.cold && coldMonth(Date.now()); this.zone = null;
+    const x = this.region?.extent || [0, 0, 0, 0];
+    // A mile takes up more of the map further north, so the squares grow to stay the same real size.
+    this.stretch = Math.cos(18.3 * Math.PI / 180) / Math.cos((s + n) / 2 * Math.PI / 180);
+    this.cell = CELL * this.stretch;
     const clip = pad => [Math.max(w - pad, x[0]), Math.max(s - pad, x[1]), Math.min(e + pad, x[2]), Math.min(n + pad, x[3])];
-    const seen = clip(0), box = clip(CONFIG.radarPad);
+    const seen = clip(0), box = clip(this.region?.pad || 0);
     this.covered = seen[0] < seen[2] && seen[1] < seen[3];
     this.box = box;
     this.run = {}; this.loading = false; // disown any refresh of the old area
@@ -77,8 +83,8 @@ export class Radar {
     this.loading = true; this.since = Date.now(); this.label();
     setTimeout(() => this.label(), 6000);
     try {
-      const xml = await get(`${CONFIG.radar}?service=WMS&version=1.3.0&request=GetCapabilities`, { as: 'text' });
-      const times = chooseFrames(radarTimes(xml, CONFIG.radarLayer));
+      const xml = await get(`${this.region.url}?service=WMS&version=1.3.0&request=GetCapabilities`, { as: 'text' });
+      const times = chooseFrames(radarTimes(xml, this.region.layer));
       if (!times.length) throw new Error('No frames published');
       if (run !== this.run) return;
       const have = new Map(this.frames.filter(f => f.state !== 'failed').map(f => [f.time, f]));
@@ -133,17 +139,23 @@ export class Radar {
     if (!newest) return;
     const t0 = Date.parse(newest.time);
     if (newest.state === 'failed' || this.stale) { this.why = 'the newest image is missing or old'; return; }
-    const id = usable.map(f => f.time).join();
+    // On the mainland one drive can pass under several weather systems: follow the one near the car.
+    const near = this.region.id === 'conus' && this.focus?.(), id = usable.map(f => f.time).join() + (near || '');
     if (this.tracked?.id !== id) {
-      const found = rainMotion(usable.map(f => ({ t: Date.parse(f.time), grid: f.grid })), 3); // up to 100 km/h
+      const found = rainMotion(usable.map(f => ({ t: Date.parse(f.time), grid: near ? this.cropTo(f.grid, near) : f.grid })), 3); // three squares a minute
       this.tracked = { id, ...found };
     }
     const { motion, why } = this.tracked;
     if (!motion) { this.why = why; return; }
     for (let lead = 10 * MIN; lead <= LIMITS.lookAhead; lead += 10 * MIN) {
       if (t0 + lead < Date.now() + 2.5 * MIN) continue;
-      this.future.push({ lead, time: new Date(t0 + lead).toISOString(), dx: motion.vx * CELL * lead / MIN, dy: -motion.vy * CELL * lead / MIN });
+      this.future.push({ lead, time: new Date(t0 + lead).toISOString(), dx: motion.vx * this.cell * lead / MIN, dy: -motion.vy * this.cell * lead / MIN });
     }
+  }
+
+  cropTo(grid, [w, s, e, n]) {
+    const [x1] = merc(this.box[0], this.box[1]), [, y2] = merc(this.box[2], this.box[3]), [a, b] = merc(w, n), [c, d] = merc(e, s);
+    return crop(grid, (a - x1) / this.cell, (y2 - b) / this.cell, (c - x1) / this.cell, (y2 - d) / this.cell);
   }
 
   /** The loaded area, moved by (dx, dy) map metres. */
@@ -155,14 +167,14 @@ export class Radar {
   async load(f, [w, s, e, n]) {
     try {
       const [x1, y1] = merc(w, s), [x2, y2] = merc(e, n);
-      const scale = Math.min(1 / 500, 1400 / Math.max(x2 - x1, y2 - y1)); // data is ~1 km
+      const scale = Math.min(1 / (500 * this.stretch), 2000 / Math.max(x2 - x1, y2 - y1)); // data is ~1 km
       const q = new URLSearchParams({
-        service: 'WMS', version: '1.3.0', request: 'GetMap', layers: CONFIG.radarLayer, styles: '',
+        service: 'WMS', version: '1.3.0', request: 'GetMap', layers: this.region.layer, styles: '',
         format: 'image/png', transparent: 'true', crs: 'EPSG:3857', bbox: [x1, y1, x2, y2].join(),
         width: Math.round((x2 - x1) * scale), height: Math.round((y2 - y1) * scale),
         time: f.time, // only ever a published time; anything else returns a clear image
       });
-      const blob = await get(`${CONFIG.radar}?${q}`, { as: 'blob', cache: 'default', tries: 2, timeout: 10000 });
+      const blob = await get(`${this.region.url}?${q}`, { as: 'blob', cache: 'default', tries: 2, timeout: 10000 });
       if (!blob.type.startsWith('image/')) throw new Error('Not an image');
       f.blob = blob;
       const bmp = await createImageBitmap(blob);
@@ -170,7 +182,7 @@ export class Radar {
       g.drawImage(bmp, 0, 0);
       const { data } = g.getImageData(0, 0, c.width, c.height);
       f.state = isBlank(data) ? 'blank' : 'ok';
-      f.grid = rainGrid(data, c.width, c.height, CELL * scale);
+      f.grid = rainGrid(data, c.width, c.height, this.cell * scale);
       f.url = URL.createObjectURL(await smooth(bmp).catch(() => blob));
       f.layer = L.imageOverlay(f.url, [[s, w], [n, e]], { pane: 'radar', opacity: 0, className: 'radar-img' }).addTo(this.map);
     } catch {
@@ -216,7 +228,7 @@ export class Radar {
     const f = this.frames.at(-1);
     if (!f?.grid || this.stale) return null;
     const [x1] = merc(this.box[0], this.box[1]), [, y2] = merc(this.box[2], this.box[3]), [x, y] = merc(lon, lat);
-    return rainLater(f.grid, { vx: 0, vy: 0 }, (x - x1) / CELL, (y2 - y) / CELL, 0);
+    return rainLater(f.grid, { vx: 0, vy: 0 }, (x - x1) / this.cell, (y2 - y) / this.cell, 0);
   }
 
   /** Why the newest image cannot be relied on, or null. */
@@ -235,7 +247,7 @@ export class Radar {
     const f = this.frames.at(-1), min = f && (t - Date.parse(f.time)) / MIN;
     if (this.until === null || t > this.until) return null;
     const [x1] = merc(this.box[0], this.box[1]), [, y2] = merc(this.box[2], this.box[3]), [x, y] = merc(lon, lat);
-    return rainLater(f.grid, this.tracked.motion, (x - x1) / CELL, (y2 - y) / CELL, Math.max(0, min));
+    return rainLater(f.grid, this.tracked.motion, (x - x1) / this.cell, (y2 - y) / this.cell, Math.max(0, min));
   }
 
   /** Neither the past nor a guess stays on screen by itself: go back to the newest image. */
@@ -277,20 +289,21 @@ export class Radar {
     scrub.disabled = play.disabled = this.end < 1;
     if (!this.loading) this.said = this.why; // hold the last reason during a refresh, so the page does not jump
     const said = this.said;
+    const say = this.cold ? wintry : x => x;
     key.textContent = est ? 'Estimate only. New showers can still form.'
-      : f && f === newest && said ? `${KEY} No look-ahead: ${said}.` : KEY;
+      : say(f && f === newest && said ? `${KEY} No look-ahead: ${said}.` : KEY) + (this.cold ? SNOW : '');
     time.classList.toggle('est', !!est);
     let w = '';
     if (!this.covered) {
       time.textContent = 'No radar here'; note.textContent = '';
-      w = 'This area is outside the Caribbean radar layer. Rain there is not shown.';
+      w = 'This app has no radar for this area. Rain there is not shown.';
     } else if (!f) {
       time.textContent = this.loading ? 'Loading radar…' : 'No radar'; note.textContent = '';
       if (this.loading && Date.now() - this.since > 5500) w = 'Radar is still loading. The map cannot show whether it is raining yet.';
       if (!this.loading) w = 'Radar did not load. The map cannot show whether it is raining.';
     } else {
       const t = Date.parse((est || f).time);
-      const at = clock(t, CONFIG.homeTz);
+      const at = clock(t, ...(this.zone || [this.region?.tz]));
       // The bold words are never a bare time: next to a phone's clock that reads as a slow clock.
       [time.textContent, note.textContent] = est ? [`In ${soon(t - now)}`, `Estimate, ${at}`]
         : f.state === 'failed' ? ['Image missing', at] : f.state === 'blank' ? ['Empty image', at]
@@ -307,7 +320,7 @@ export class Radar {
     }
     time.classList.toggle('bad', !!f && (f.state !== 'ok' || this.stale));
     time.classList.toggle('old', !!newest && this.stale); // frames the map in amber
-    warn.textContent = w; warn.hidden = !w;
+    warn.textContent = say(w); warn.hidden = !w;
     this.ahead = est ? Date.parse(est.time) : null;
     this.onshow?.(this.ahead);
   }

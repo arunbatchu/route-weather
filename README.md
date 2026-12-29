@@ -53,7 +53,8 @@ All are free and shared; each address is in `js/config.js`.
 - **Map: OpenStreetMap tiles.** [Policy](https://operations.osmfoundation.org/policies/tiles/): no prefetching or offline download.
 - **Routes: OSRM demo server.** Light use, no uptime promise. Drive times ignore traffic.
 - **Forecast: api.weather.gov.** US and territories only.
-- **Radar: NOAA MRMS**, layer `carib_bref_qcd`, 10–25°N, 60–90°W. Mainland routes get forecasts but no radar.
+- **Radar: NOAA MRMS**, `carib_bref_qcd` for Puerto Rico and the Virgin Islands, `conus_bref_qcd` for the mainland.
+  Alaska, Hawaii and Guam get forecasts but no radar.
 
 What you type goes to Nominatim, the route's ends to OSRM, and points along it to NWS.
 Your coordinates go to OSRM and NWS when you use your location, and map tiles show OpenStreetMap the area you view.
@@ -85,6 +86,29 @@ about 200 starts, rain of 15 dBZ or more over the island, a hit is rain within a
 
 Guessing scores about 35%. December trade-wind showers move steadily; summer afternoon storms
 have not been tested and are likely to score worse.
+
+### Mainland
+
+Built for and tried on drives in Minnesota, Michigan, Ohio and Pennsylvania. One drive can pass
+under several weather systems, so movement is worked out only from the area around the next two
+hours of driving. Scored on six days of 2026 (IEM `uscomp` n0q, the area around eight cities from
+Minneapolis to Philadelphia, rain of 15 dBZ or more, "shown" meaning within one 2 km square of the
+estimate as in the app, a hit is rain within about 5 km):
+
+| Ahead | Jun–Aug: came true / was shown | Dec–Feb: came true / was shown |
+| --- | --- | --- |
+| 30 min | 83% / 85% | 88% / 87% |
+| 1 h | 72% / 70% | 82% / 78% |
+| 2 h | 60% / 49% | 74% / 65% |
+
+Guessing scores about 13% in summer and 35% in winter. That is three days per season, so rough. In
+30% of summer and 18% of winter starts there was too little rain, or its movement was unclear, so no
+estimate was made. (The Puerto Rico table above counts only the exact square, which scores higher.)
+
+Radar cannot tell rain from snow. The app says "rain or snow" or "snow or ice" from the forecast's
+words and temperature (32°F or less, or 33 to 39), and "rain or snow" in the cold months when there
+is no forecast. Snow is never called light: pale colours can be heavy snow. Freezing fog, sleet,
+freezing rain and wintry mix are always mentioned, whatever the rain chance.
 
 ### How heavy
 
