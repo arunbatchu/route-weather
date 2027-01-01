@@ -448,6 +448,9 @@ function radarOnly(now) {
 
 const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; $(id).hidden = !text; };
 
+/** "heavy " when the forecast says so. Radar cannot grade snow, so its headline never replaces this. */
+const heavySnow = r => r.fall !== 'rain' && /heavy|blizzard/i.test(r.text) ? 'heavy ' : '';
+
 /**
  * One answer to "will I hit rain, and when?": radar first, then the forecast. Everything that
  * makes it doubtful is said in the same place, so no line on its own can sound dry.
@@ -477,7 +480,7 @@ function answer({ now, s, times, at, notes, driving, trail, snow, cold }) {
     if (s.max) detail += ` Forecast: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.`;
   } else {
     head = !s.max ? (s.loading ? 'Getting the forecast…' : 'Can’t tell if rain is ahead')
-      : gaps || s.max.pop < 15 ? `Highest ${gaps ? 'known ' : ''}${s.max.fall === 'rain' ? 'rain chance' : `chance of ${FALL[s.max.fall].noun}`} ${s.max.pop}%, about ${top}` : `${s.max.pop}% chance of ${s.max.fall !== 'rain' && /heavy|blizzard/i.test(s.max.text) ? 'heavy ' : ''}${FALL[s.max.fall].noun} about ${top}`;
+      : gaps || s.max.pop < 15 ? `Highest ${gaps ? 'known ' : ''}${s.max.fall === 'rain' ? 'rain chance' : `chance of ${heavySnow(s.max)}${FALL[s.max.fall].noun}`} ${s.max.pop}%, about ${top}` : `${s.max.pop}% chance of ${heavySnow(s.max)}${FALL[s.max.fall].noun} about ${top}`;
     if (m && (!m.arriving || m.unknown)) {
       detail = m.unknown ? 'Radar cannot see part of your drive. It may rain there.'
         : m.limited ? `Radar estimate shows none up to ${at2(m.end)} and cannot see past that. New showers can form.`
@@ -492,7 +495,7 @@ function answer({ now, s, times, at, notes, driving, trail, snow, cold }) {
   }
   // A radar headline is about the next few minutes; a forecast one is about its highest point.
   const byRadar = !!(one || sky.rain || sky.far), soonest = one?.from ?? now;
-  const told = x => byRadar ? head.toLowerCase().includes(x.noun) && x.t - soonest < 20 * MIN : !unsure && x.i === s.max?.i;
+  const told = x => byRadar ? head.toLowerCase().includes(x.noun) && Math.abs(x.t - soonest) < 20 * MIN && (!x.heavy || /heavy/i.test(head)) : !unsure && x.i === s.max?.i;
   if (!finding) notes = [...notes, ...snow.filter(x => !told(x)).map(x => x.text)];
   if (cold) { head = wintry(head); detail = wintry(detail); notes = notes.map(wintry); }
   const text = [head, ...notes].join('|');
@@ -607,11 +610,11 @@ function render() {
   if (ice >= 0) notes.push(`${rains[ice].text[0] + rains[ice].text.slice(1).toLowerCase()} forecast about ${at(times[ice], ice)}. Roads may be icy.`);
   // The worst stretch of snow or ice, and of rain or snow where that is likelier: the answer adds
   // them unless its headline is already about that very stretch.
-  const bad = r => r.pop + (/heavy|blizzard/i.test(r.text) ? 30 : 0);
+  const bad = r => r.pop + (heavySnow(r) ? 30 : 0);
   const worst = fall => ahead.reduce((a, r, i) => r.fall === fall && r.pop >= 15 && (a < 0 || bad(r) > bad(ahead[a])) ? i : a, -1);
   const snow = worst('snow'), mix = worst('mix');
   const coldest = [snow, mix >= 0 && (snow < 0 || ahead[mix].pop > ahead[snow].pop) ? mix : -1].filter(i => i >= 0)
-    .map(i => ({ i, t: times[i], noun: FALL[ahead[i].fall].noun, text: `${ahead[i].pop}% chance of ${/heavy|blizzard/i.test(ahead[i].text) ? 'heavy ' : ''}${FALL[ahead[i].fall].noun} about ${at(times[i], i)}, ${nameOf(i)}.` }));
+    .sort((a, b) => a - b).map(i => ({ i, t: times[i], heavy: !!heavySnow(ahead[i]), noun: FALL[ahead[i].fall].noun, text: `${ahead[i].pop}% chance of ${heavySnow(ahead[i])}${FALL[ahead[i].fall].noun} about ${at(times[i], i)}, ${nameOf(i)}.` }));
   const layer = regionAt(trip.points[0]) || regionAt(trip.points.at(-1)), cover = layer ? coverage(trip.points, layer.extent) : 'none';
   if (cover === 'none') notes.push('This route is outside the radar layer. The map cannot show rain on it.');
   if (cover === 'part') notes.push('Part of this route is outside the radar layer.');

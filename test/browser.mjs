@@ -1036,7 +1036,7 @@ const three3 = (one, two, last) => MN({ point: lat => `https://api.weather.gov/g
 Object.assign(cases, {
   async 'the likelier rain-or-snow stretch is named beside a small snow chance'() {
     const a = await open({ ...three3(wx(40, 'Rain', 45), wx(90, 'Rain And Snow', 36), wx(15, 'Slight Chance Snow', 30)), frame: paint([onMN(0, 6000, LT), ...west]) }); await goMN(a); await lookReady(a);
-    assert.match(await a.text('#summary'), /^Light rain at the start now[\s\S]*15% chance of snow or ice about[\s\S]*90% chance of rain or snow about/);
+    assert.match(await a.text('#summary'), /^Light rain at the start now[\s\S]*90% chance of rain or snow about[\s\S]*15% chance of snow or ice about/);
     return a;
   },
   async 'heavy snow later is named though it is snowing now'() {
@@ -1104,6 +1104,46 @@ Object.assign(cases, {
     const street = { place_id: 1, name: 'San Patricio', display_name: 'San Patricio, Guaynabo, Puerto Rico, 00968, United States', lat: '18.4', lon: '-66.1', category: 'highway', importance: .1 }, TX = town('San Patricio', 'Texas', 27.98, -97.77, .45);
     const a = await open({ places: q => q.get('q') !== 'San Patricio' ? place(q.get('q')) : q.get('bounded') ? [street] : [TX] }); await a.go('Old San Juan', 'San Patricio');
     assert.match(await a.text('#route-name'), /→ San Patricio$/);
+    return a;
+  },
+});
+
+// Found by the third check: nothing may make a heavy snow forecast sound milder.
+Object.assign(cases, {
+  async 'snow forecast before the radar sees any is still named'() {
+    const a = await open({ ...three3(wx(95, 'Snow', 20), wx(20, 'Slight Chance Light Snow', 25), wx(20, 'Slight Chance Light Snow', 25)), frame: paint([onMN(100, 9000, LT), ...west]) }); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^Snow or ice about 1[12]:\d\d\s[AP]M\s+95% chance of snow or ice about 10:5\d\sAM/);
+    return a;
+  },
+  async 'heavy snow stays heavy with radar echo, missing points or no position'() {
+    const heavy = wx(95, 'Heavy Snow', 20), a = await open(MN({ nws: heavy, frame: paint([onMN(0, 6000, LT), ...west]) })); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^Snow or ice at the start now\s+95% chance of heavy snow or ice about 10:5/); await a.close();
+    const b = await open({ ...three3(heavy, heavy, () => null), frame: () => blank }); await goMN(b); await settled(b);
+    assert.match(await b.text('#summary'), /^Highest known chance of heavy snow or ice 95%/); await b.close();
+    const c = await open(MN({ gps: atMN(10), nws: heavy, frame: () => blank })); await goMN(c); await settled(c);
+    assert.match(await c.text('#summary'), /^95% chance of heavy snow or ice about/);
+    await driveMN(c, 10); await c.ctx.setGeolocation({ latitude: 45.3, longitude: -94, accuracy: 10 });
+    await c.page.locator('#summary', { hasText: 'Can’t tell' }).waitFor({ timeout: 10000 });
+    assert.match(await c.text('#summary'), /95% chance of heavy snow or ice/);
+    return c;
+  },
+  async 'heavy snow is named ahead of likelier ordinary snow'() {
+    const a = await open({ ...three3(wx(95, 'Snow', 25), wx(80, 'Heavy Snow', 25), wx(95, 'Snow', 25)), frame: () => blank }); await goMN(a); await settled(a);
+    assert.match(await a.text('#summary'), /^95% chance of snow or ice about[\s\S]*80% chance of heavy snow or ice about/);
+    return a;
+  },
+  async 'card away from the route: says the map is elsewhere, and closing it while following gives the radar back'() {
+    const last = a => a.seen.filter(u => u.searchParams.get('request') === 'GetMap').at(-1).pathname;
+    const a = await open(MN({ device: 'America/Puerto_Rico', gps: at(900), nws: wx(60, 'Snow', 25), frame: paint(west) }));
+    await a.page.click('#here-btn'); await a.page.locator('#here-body', { hasText: '60%' }).waitFor({ timeout: 15000 });
+    await goMN(a); await lookReady(a); await a.page.clock.runFor(20000);
+    await a.page.locator('#here-body', { hasText: 'The radar map is on your route, not here' }).waitFor({ timeout: 15000 });
+    assert.equal(await a.page.evaluate(async () => { const { Here } = await import('./js/here.js'); return Here.prototype.kind.call({ entry: {}, spot: { lat: 18.4, lon: -66 }, radar: { region: { cold: true } } }, Date.now()); }), 'rain');
+    await a.page.click('#follow'); await a.page.waitForTimeout(600); await a.page.click('#here-btn');
+    for (let i = 0; i < 80 && !/carib/.test(last(a)); i++) await a.page.waitForTimeout(100);
+    assert.match(last(a), /carib/); await a.page.click('#here-close');
+    for (let i = 0; i < 80 && !/conus/.test(last(a)); i++) await a.page.waitForTimeout(100);
+    assert.match(last(a), /conus/);
     return a;
   },
 });

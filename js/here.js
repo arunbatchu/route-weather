@@ -107,6 +107,8 @@ export class Here {
     const r = await this.radar.sample(this.spot.lat, this.spot.lon);
     if (!r) return { bad: true, text: 'Radar did not load, so it may be raining.' };
     if (r.loading) return { loading: true, text: 'Checking radar…' };
+    const own = radarFor(CONFIG.radars, this.spot);
+    if (r.outside && own && own !== this.radar.region) return { bad: true, text: 'The radar map is on your route, not here. Tap Weather here to check this spot.' };
     if (r.outside) return { bad: true, text: 'Radar does not cover this spot.' };
     const t = Date.parse(r.time), when = `${moment(t, this.entry.grid?.tz, now)}, ${ago(now - t)}`;
     if (now - t > LIMITS.radarStale) return { bad: true, text: `Radar is old (${when}), so it cannot say if it is raining now.` };
