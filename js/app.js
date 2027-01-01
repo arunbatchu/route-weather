@@ -208,7 +208,9 @@ radar.focus = () => {
 };
 
 /** Make sure the radar picture includes a spot, along with the route if there is one. */
-function radarAround({ lat, lon }) {
+function radarAround({ lat, lon }, asked = false) {
+  // Only a tap may take the radar away from a route in another region.
+  if (!asked && state.trip && regionAt(state.trip.points[0]) && regionAt({ lat, lon }) !== regionAt(state.trip.points[0])) return;
   if (radar.covers(lat, lon)) return;
   if (outsideRadar({ lat, lon })) {
     // An empty box makes the radar say it has nothing here. A route keeps its own radar.
@@ -228,7 +230,7 @@ async function weatherHere() {
   try {
     const spot = state.fix && Date.now() - state.fix.at < 15000 ? state.fix : await locate();
     keepArea(spot);
-    radarAround(spot);
+    radarAround(spot, true);
     radar.latest(); // the card is about now, so the map above it must be too
     map.setView([spot.lat, spot.lon], Math.max(map.getZoom(), 11));
     here.reveal = true; here.aloud = state.watch ? Date.now() : 0; // driving: eyes on the road
@@ -362,9 +364,13 @@ const nearest = (trip, sec) => trip.points.reduce((a, p, i) => Math.abs(p.offset
 const tripCold = (trip, t) => !!regionAt(trip.points[0])?.cold && coldMonth(t);
 const kindAt = (sec, t) => fallAt(state.trip.entries[nearest(state.trip, sec)], t, tripCold(state.trip, t));
 const tzAt = i => { const trip = state.trip; return trip.entries[i].grid?.tz || trip.entries.find(e => e.grid?.tz)?.grid.tz || regionAt(trip.points[0])?.tz; };
-/** Does the drive change time zone, or differ from this phone's? Then every time names its zone. */
-const zoned = now => new Set([clock(now), ...state.trip.points.map((_, i) => clock(now, tzAt(i)))]).size > 1;
-const clk = (t, start) => clock(t, tzAt(nearest(state.trip, (t - start) / 1000)), { zone: zoned(t) });
+/** Does the drive change time zone, differ from this phone's, or run through a clock change? Then every time names its zone. */
+const zoned = now => {
+  const trip = state.trip, zoneOf = t => clock(t, tzAt(0), { zone: true }).split(/\s/).at(-1);
+  const start = (state.watch && state.driveStart) || state.departAt || now; // 1:08 AM comes twice the night clocks go back
+  return zoneOf(start) !== zoneOf(start + trip.duration * 1000) || new Set([clock(now), ...trip.points.map((_, i) => clock(now, tzAt(i)))]).size > 1;
+};
+const clk = (t, start) => clock(t, tzAt(nearest(state.trip, (t - start) / 1000)), { zone: zoned(Date.now()) });
 
 const ghost = L.marker([0, 0], { pane: 'car', interactive: false, keyboard: false, zIndexOffset: 2000 });
 /** While the radar shows a time ahead, show where the car should be then. */
@@ -471,7 +477,7 @@ function answer({ now, s, times, at, notes, driving, trail, snow, cold }) {
     if (s.max) detail += ` Forecast: ${gaps ? 'at least' : 'up to'} ${s.max.pop}%.`;
   } else {
     head = !s.max ? (s.loading ? 'Getting the forecast…' : 'Can’t tell if rain is ahead')
-      : gaps || s.max.pop < 15 ? `Highest ${gaps ? 'known ' : ''}${s.max.fall === 'rain' ? 'rain chance' : `chance of ${FALL[s.max.fall].noun}`} ${s.max.pop}%, about ${top}` : `${s.max.pop}% chance of ${FALL[s.max.fall].noun} about ${top}`;
+      : gaps || s.max.pop < 15 ? `Highest ${gaps ? 'known ' : ''}${s.max.fall === 'rain' ? 'rain chance' : `chance of ${FALL[s.max.fall].noun}`} ${s.max.pop}%, about ${top}` : `${s.max.pop}% chance of ${s.max.fall !== 'rain' && /heavy|blizzard/i.test(s.max.text) ? 'heavy ' : ''}${FALL[s.max.fall].noun} about ${top}`;
     if (m && (!m.arriving || m.unknown)) {
       detail = m.unknown ? 'Radar cannot see part of your drive. It may rain there.'
         : m.limited ? `Radar estimate shows none up to ${at2(m.end)} and cannot see past that. New showers can form.`
@@ -484,7 +490,10 @@ function answer({ now, s, times, at, notes, driving, trail, snow, cold }) {
     }
     if (sky.text) detail = sky.text;
   }
-  if (snow && !finding && !head.toLowerCase().includes(snow.noun)) notes = [...notes, snow.text];
+  // A radar headline is about the next few minutes; a forecast one is about its highest point.
+  const byRadar = !!(one || sky.rain || sky.far), soonest = one?.from ?? now;
+  const told = x => byRadar ? head.toLowerCase().includes(x.noun) && x.t - soonest < 20 * MIN : !unsure && x.i === s.max?.i;
+  if (!finding) notes = [...notes, ...snow.filter(x => !told(x)).map(x => x.text)];
   if (cold) { head = wintry(head); detail = wintry(detail); notes = notes.map(wintry); }
   const text = [head, ...notes].join('|');
   if ($('summary').dataset.text !== text) {
@@ -596,10 +605,13 @@ function render() {
   if (trip.hereAt && !driving && now - trip.hereAt > 10 * MIN) notes.push(`This route starts where you were at ${moment(trip.hereAt, tzAt(0), now)}.`);
   const ice = ahead.findIndex(r => icy(r.text));
   if (ice >= 0) notes.push(`${rains[ice].text[0] + rains[ice].text.slice(1).toLowerCase()} forecast about ${at(times[ice], ice)}. Roads may be icy.`);
-  // The worst cold stretch, for the answer to add unless its headline already names it.
-  const worst = fall => ahead.reduce((a, r, i) => r.fall === fall && r.pop >= 15 && r.pop > (ahead[a]?.pop ?? 0) ? i : a, -1);
-  const w = worst('snow') >= 0 ? worst('snow') : worst('mix');
-  const coldest = w >= 0 && { noun: FALL[ahead[w].fall].noun, text: `${ahead[w].pop}% chance of ${FALL[ahead[w].fall].noun} about ${at(times[w], w)}, ${nameOf(w)}.` };
+  // The worst stretch of snow or ice, and of rain or snow where that is likelier: the answer adds
+  // them unless its headline is already about that very stretch.
+  const bad = r => r.pop + (/heavy|blizzard/i.test(r.text) ? 30 : 0);
+  const worst = fall => ahead.reduce((a, r, i) => r.fall === fall && r.pop >= 15 && (a < 0 || bad(r) > bad(ahead[a])) ? i : a, -1);
+  const snow = worst('snow'), mix = worst('mix');
+  const coldest = [snow, mix >= 0 && (snow < 0 || ahead[mix].pop > ahead[snow].pop) ? mix : -1].filter(i => i >= 0)
+    .map(i => ({ i, t: times[i], noun: FALL[ahead[i].fall].noun, text: `${ahead[i].pop}% chance of ${/heavy|blizzard/i.test(ahead[i].text) ? 'heavy ' : ''}${FALL[ahead[i].fall].noun} about ${at(times[i], i)}, ${nameOf(i)}.` }));
   const layer = regionAt(trip.points[0]) || regionAt(trip.points.at(-1)), cover = layer ? coverage(trip.points, layer.extent) : 'none';
   if (cover === 'none') notes.push('This route is outside the radar layer. The map cannot show rain on it.');
   if (cover === 'part') notes.push('Part of this route is outside the radar layer.');
@@ -640,7 +652,7 @@ $('cancel').onclick = () => {
 $('reroute').onclick = $('replan').onclick = () => plan('', state.trip.to, [0, state.trip.picks[1]], false, state.trip.options);
 $('here-btn').onclick = weatherHere;
 // The card may have moved the radar to where the phone is: give it back to the route.
-$('here-close').addEventListener('click', () => { if (state.trip && !state.watch && radar.region !== regionAt(state.trip.points[0])) routeRadar(); });
+$('here-close').addEventListener('click', () => { if (state.trip && radar.region !== regionAt(state.trip.points[0])) routeRadar(); });
 $('follow').onclick = () => { 
   state.stopped = !!state.watch;
   if (state.trip) { state.trip.stopped = state.stopped; saveTrip(); } // "stop" outlives a reload

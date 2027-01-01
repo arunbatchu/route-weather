@@ -807,6 +807,7 @@ Object.assign(cases, {
     const a = await open({ gps: at(idx(17)), nws: three, frame: paint([on(17, 9000, LT, -9000), on(17, 3500, HV), ...sea], 1400) }); await a.go(); await lookReady(a); await drive(a, 17); await a.page.click('#here-btn');
     for (const m of [3, 6]) {
       await a.page.clock.setSystemTime(NOW + m * 6e4); await a.ctx.setGeolocation({ ...at(idx(17)), latitude: at(idx(17)).latitude + m * 1e-6 }); await a.page.clock.runFor(16000);
+      await a.page.locator('#here-body', { hasText: 'Radar shows' }).waitFor({ timeout: 10000 });
       const card = await a.text('#here-body'), top = await a.text('#summary');
       if (/heavy rain/.test(card)) assert.match(top, /^(Heavy rain|Rain) near you now/); else assert.fail(card);
     }
@@ -952,7 +953,7 @@ Object.assign(cases, {
   async 'snow later is named even while radar shows rain now'() {
     for (const more of [west, []]) { // with and without a look-ahead
       const a = await open({ ...north(wx(40, 'Rain', 45), wx(90, 'Heavy Snow', 27)), frame: paint([onMN(0, 6000, LT), ...more]) }); await goMN(a); await settled(a);
-      assert.match(await a.text('#summary'), /^Light rain at the start now\s+90% chance of snow or ice about 1\d:\d\d\s[AP]M/); await a.close();
+      assert.match(await a.text('#summary'), /^Light rain at the start now\s+90% chance of heavy snow or ice about 1\d:\d\d\s[AP]M/); await a.close();
     }
     const a = await open({ ...north(wx(80, 'Rain', 45), wx(70, 'Chance Wintry Mix', 31)), gps: atMN(10), frame: paint(west) }); await goMN(a); await lookReady(a);
     assert.match(await a.text('#summary'), /^80% chance of rain[\s\S]*Chance wintry mix forecast[\s\S]*Roads may be icy[\s\S]*70% chance of snow or ice/);
@@ -1027,6 +1028,83 @@ Object.assign(cases, {
     const b = await open(MN({ nws: wx(20, 'Rain', 50), frame: mix })); await goMN(b); await lookReady(b);
     assert.ok(await shift(b) > 0, 'followed the far system');
     return b;
+  },
+});
+
+// Found by the recheck, and fixes that no test was holding in place.
+const three3 = (one, two, last) => MN({ point: lat => `https://api.weather.gov/gridpoints/DLH/${Math.round(lat * 1000)}/forecast/hourly`, nws: g => (g < 45700 ? one : g < 46400 ? two : last)() });
+Object.assign(cases, {
+  async 'the likelier rain-or-snow stretch is named beside a small snow chance'() {
+    const a = await open({ ...three3(wx(40, 'Rain', 45), wx(90, 'Rain And Snow', 36), wx(15, 'Slight Chance Snow', 30)), frame: paint([onMN(0, 6000, LT), ...west]) }); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^Light rain at the start now[\s\S]*15% chance of snow or ice about[\s\S]*90% chance of rain or snow about/);
+    return a;
+  },
+  async 'heavy snow later is named though it is snowing now'() {
+    const a = await open({ ...three3(wx(20, 'Light Snow', 28), wx(95, 'Heavy Snow', 27), wx(95, 'Snow', 27)), frame: paint([onMN(0, 6000, LT), ...west]) }); await goMN(a); await lookReady(a);
+    assert.match(await a.text('#summary'), /^Snow or ice at the start now\s+95% chance of heavy snow or ice about 1\d:\d\d\s[AP]M/);
+    return a;
+  },
+  async 'a card left open, or following, never takes the radar from a route far away'() {
+    const last = a => a.seen.filter(u => u.searchParams.get('request') === 'GetMap').at(-1).pathname;
+    const a = await open(MN({ device: 'America/Puerto_Rico', gps: at(900), nws: wx(60, 'Snow', 25), frame: paint([onMN(0, 9000, HV), ...west]) }));
+    await a.page.click('#here-btn'); await a.page.locator('#here-body', { hasText: '60%' }).waitFor({ timeout: 15000 });
+    await goMN(a); await lookReady(a); assert.match(await a.text('#summary'), /^Heavy snow or ice at the start now/);
+    await a.ctx.setGeolocation(at(950)); await a.page.clock.runFor(95000); await a.ctx.setGeolocation(at(1000)); await a.page.waitForTimeout(500);
+    assert.match(last(a), /conus/); assert.match(await a.text('#summary'), /^Heavy snow or ice/);
+    await a.page.click('#follow'); await a.ctx.setGeolocation(at(1010)); await a.page.waitForTimeout(600); await a.page.click('#follow'); await a.page.waitForTimeout(600);
+    assert.match(last(a), /conus/); assert.match(await a.text('#summary'), /^Heavy snow or ice/);
+    return a;
+  },
+  async 'the night clocks go back, every time names its zone'() {
+    const NIGHT = Date.parse('2026-11-01T06:20:00Z'); // 1:20 AM CDT
+    const a = await open(MN({ now: NIGHT, caps: null, nws: () => null })); await goMN(a).catch(() => {});
+    await a.page.locator('#stops time').first().waitFor({ timeout: 20000 });
+    const t = await a.page.locator('#stops time').allInnerTexts();
+    assert.match(t[0], /1:2\d\sAM CDT/); assert.ok(t.some(x => /1:\d\d\sAM CST/.test(x))); assert.ok(t.every(x => /C[DS]T$/.test(x)));
+    return a;
+  },
+  async 'picker, quiet refresh and old saved trips keep the chosen destination'() {
+    const NY = town('Rochester', 'New York', 43.16, -77.61, .65), MNR = town('Rochester', 'Minnesota', 44.02, -92.47, .56), MI = town('Rochester', 'Michigan', 42.68, -83.13, .5);
+    let list = [MNR, NY]; const a = await open(MN({ gps: atMN(0), places: () => list, nws: wx(10, 'Cloudy', 50) })); await a.go('', 'Rochester');
+    list = [MI, MNR]; await a.page.evaluate(() => localStorage.removeItem('route-rain:places')); // as if the search now answers differently
+    await a.page.locator('#places select').selectOption('1'); await a.page.waitForFunction(() => !document.querySelector('#reroute').disabled && /Rochester, (NY|MI|MN)/.test(document.querySelector('#route-name').textContent)); await a.page.waitForTimeout(800);
+    assert.match(await a.text('#route-name'), /Rochester, NY$/);
+    const routes = () => a.seen.filter(u => u.host.startsWith('router')), n = routes().length;
+    await a.ctx.setGeolocation({ latitude: 41.7, longitude: -83.5, accuracy: 10 });
+    await a.page.clock.setSystemTime(Date.now() + 9e9); await a.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    for (let i = 0; i < 80 && routes().length === n; i++) await new Promise(r => setTimeout(r, 100));
+    assert.match(routes().at(-1).pathname, /-83\.5,41\.7;-77\.61,43\.16/); await a.page.waitForTimeout(500);
+    assert.match(await a.text('#route-name'), /Rochester, NY$/);
+    await a.page.evaluate(() => { const k = 'route-rain:trip', t = JSON.parse(localStorage[k]); delete t.times; localStorage[k] = JSON.stringify(t); }); // saved before live tracking
+    await a.page.reload(); await a.page.locator('#follow').waitFor(); const m = routes().length; await a.page.click('#follow');
+    for (let i = 0; i < 80 && routes().length === m; i++) await new Promise(r => setTimeout(r, 100));
+    assert.match(routes().at(-1).pathname, /;-77\.61,43\.16/);
+    return a;
+  },
+  async 'spoken weather in winter says it may be snowing when radar never loads'() {
+    const a = await open(MN({ gps: atMN(20), nws: wx(60, 'Snow', 20), frame: () => new Promise(() => {}) }));
+    await a.page.evaluate(() => { window.said = []; speechSynthesis.speak = u => window.said.push(u.text); });
+    await a.page.click('#follow'); await a.page.waitForTimeout(400); await a.page.click('#here-btn'); await a.page.locator('#here-body', { hasText: '60%' }).waitFor({ timeout: 15000 });
+    for (let i = 21; i < 60 && !await a.page.evaluate(() => window.said.length); i++) { await a.page.waitForTimeout(250); await a.ctx.setGeolocation({ ...atMN(20), accuracy: i }); }
+    assert.match((await a.page.evaluate(() => window.said))[0], /Radar has not loaded, so it may be raining or snowing/);
+    return a;
+  },
+  async 'the look-ahead label fits a narrow phone'() {
+    const a = await open(MN({ device: 'America/New_York', nws: wx(60, 'Rain And Snow', 36), frame: paint([onMN(30, 9000, HV), ...west]) })); await a.page.setViewportSize({ width: 320, height: 640 }); await goMN(a); await lookReady(a);
+    const n = +await a.page.locator('#scrub').inputValue(); let long = 0;
+    for (let i = 1; i < 7; i++) {
+      await a.page.locator('#scrub').fill(String(n + i));
+      const g = await a.page.evaluate(() => { const s = document.querySelector('.ghost span'), b = s.getBoundingClientRect(); return { l: b.left, r: b.right, t: s.textContent }; });
+      assert.ok(g.l >= 0 && g.r <= 320, JSON.stringify(g)); if (/maybe heavy/.test(g.t)) long++;
+    }
+    assert.ok(long);
+    return a;
+  },
+  async 'in Puerto Rico a street is not swapped for a small mainland town'() {
+    const street = { place_id: 1, name: 'San Patricio', display_name: 'San Patricio, Guaynabo, Puerto Rico, 00968, United States', lat: '18.4', lon: '-66.1', category: 'highway', importance: .1 }, TX = town('San Patricio', 'Texas', 27.98, -97.77, .45);
+    const a = await open({ places: q => q.get('q') !== 'San Patricio' ? place(q.get('q')) : q.get('bounded') ? [street] : [TX] }); await a.go('Old San Juan', 'San Patricio');
+    assert.match(await a.text('#route-name'), /→ San Patricio$/);
+    return a;
   },
 });
 

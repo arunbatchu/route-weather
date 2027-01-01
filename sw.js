@@ -1,7 +1,7 @@
 // Caches the app's own files so it opens offline. Weather, routes and map tiles
 // are never cached here: the app decides how old is too old and says so.
 // Set by `npm run stamp`; must change whenever a file below does, or phones keep the old one.
-const CACHE = 'route-rain-daa4928fb5ee';
+const CACHE = 'route-rain-a5c830c644dd';
 const SHELL = ['./', 'app.css', 'manifest.webmanifest', 'js/app.js', 'js/config.js', 'js/lib.js', 'js/net.js', 'js/radar.js', 'js/forecast.js', 'js/here.js', 'js/touch.js',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'icons/icon-192.png'];
 

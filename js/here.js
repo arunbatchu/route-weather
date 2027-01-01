@@ -1,5 +1,5 @@
-import { LIMITS, MIN } from './config.js';
-import { rainAt, nextHours, whyStale, ago, clock, moment, metres, fallAt, fallWord, wintry, coldMonth, FALL, rank } from './lib.js';
+import { CONFIG, LIMITS, MIN } from './config.js';
+import { rainAt, nextHours, whyStale, ago, clock, moment, metres, fallAt, fallWord, wintry, coldMonth, radarFor, FALL, rank } from './lib.js';
 import { cachedEntry, fetchEntry } from './forecast.js';
 
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls && { className: cls }, text != null && { textContent: text });
@@ -100,7 +100,7 @@ export class Here {
   }
 
   /** What would be falling here now. */
-  kind(now) { return fallAt(this.entry, now, !!this.radar.region?.cold && coldMonth(now)); }
+  kind(now) { return fallAt(this.entry, now, !!radarFor(CONFIG.radars, this.spot)?.cold && coldMonth(now)); }
 
   async radarLine(now) {
     const word = s => fallWord(s, this.kind(now)).toLowerCase();
